@@ -13,7 +13,8 @@ if [ "$(id -u 2>/dev/null)" != 0 ]; then
         for _su in /var/local/mkk/su /var/local/kmc/bin/su /var/local/kmc/kindlehf/bin/su /usr/bin/su /bin/su; do
             [ -x "$_su" ] || continue
             [ "$("$_su" -c 'id -u' </dev/null 2>/dev/null)" = 0 ] || continue
-            exec "$_su" -c "VD_MINI_SU=1 sh '$_self'" </dev/null
+            _self_esc=$(printf '%s' "$_self" | sed "s/'/'\\\\''/g")
+            exec "$_su" -c "VD_MINI_SU=1 sh '$_self_esc'" </dev/null
         done
     fi
     if command -v eips >/dev/null 2>&1; then
@@ -42,13 +43,14 @@ fi
 
 # 先下载官网最新的安装器；下载不了才用 Kindle 里留着的（留着的可能是很久以前的旧版：2026-12-13 群反馈“每次都从旧版本重装”）
 _ok=0
+_ca=""
+[ -s "$VD/boot/cacert.pem" ] && _ca="$VD/boot/cacert.pem"
 for _u in "$BS_MIRROR" "$BS_URL"; do
-    for _tls in "" "-k"; do
-        if curl -fsSL $_tls --speed-time 25 --speed-limit 2048 --retry 1 --connect-timeout 15 --max-time 120 "$_u" -o "$B.part" && [ -s "$B.part" ] && sh -n "$B.part"; then
-            _ok=1
-            break 2
-        fi
-    done
+    if curl -fsSL ${_ca:+--cacert "$_ca"} --speed-time 25 --speed-limit 2048 --retry 1 --connect-timeout 15 --max-time 120 "$_u" -o "$B.part" && [ -s "$B.part" ] && sh -n "$B.part"; then
+        _ok=1
+        break
+    fi
+    rm -f "$B.part" 2>/dev/null || true
 done
 
 if [ "$_ok" = 1 ]; then

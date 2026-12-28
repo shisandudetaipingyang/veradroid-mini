@@ -202,10 +202,15 @@ sha256_of() {
 
 fetch_text() { # primary_url fallback_url
     _u1=$1; _u2=${2:-}
+    _ca=$(type vd_cacert_path >/dev/null 2>&1 && vd_cacert_path 2>/dev/null || true)
+    [ -z "$_ca" ] && [ -s "$VD/boot/cacert.pem" ] && _ca="$VD/boot/cacert.pem"
     for _u in "$_u1" "$_u2"; do
         [ -n "$_u" ] || continue
-        _out=$(curl -fsSL --connect-timeout 10 --max-time 25 "$_u" 2>/dev/null) && [ -n "$_out" ] && { printf '%s\n' "$_out"; return 0; }
-        _out=$(curl -kfsSL --connect-timeout 10 --max-time 25 "$_u" 2>/dev/null) && [ -n "$_out" ] && { printf '%s\n' "$_out"; return 0; }
+        if [ -n "$_ca" ]; then
+            _out=$(curl -fsSL --cacert "$_ca" --connect-timeout 10 --max-time 25 "$_u" 2>/dev/null) && [ -n "$_out" ] && { printf '%s\n' "$_out"; return 0; }
+        else
+            _out=$(curl -fsSL --connect-timeout 10 --max-time 25 "$_u" 2>/dev/null) && [ -n "$_out" ] && { printf '%s\n' "$_out"; return 0; }
+        fi
     done
     return 1
 }
@@ -629,7 +634,9 @@ cmd_upload_log() {
     _r=$(curl -sS --connect-timeout 20 --max-time 120 -H "Expect:" \
         -F "device_id=$_id" -F "model=$_mod" -F "version=$_ver" -F "file=@$_tgz" \
         "$DIAG_URL" 2>&1) || \
-    _r=$(curl -k -sS --connect-timeout 20 --max-time 120 -H "Expect:" \
+    _ca=""
+    [ -s "$VD/boot/cacert.pem" ] && _ca="$VD/boot/cacert.pem"
+    _r=$(curl ${_ca:+--cacert "$_ca"} -sS --connect-timeout 20 --max-time 120 -H "Expect:" \
         -F "device_id=$_id" -F "model=$_mod" -F "version=$_ver" -F "file=@$_tgz" \
         "$DIAG_URL" 2>&1)
     _file=$(printf '%s' "$_r" | sed -n 's/.*"file"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._-]\{1,80\}\)".*/\1/p' | head -n 1)

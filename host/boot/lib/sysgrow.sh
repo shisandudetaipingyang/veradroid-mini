@@ -115,7 +115,11 @@ sg_extend() {
     b=$(stat -c %s "$SYSTEM_IMG" 2>/dev/null); case "$b" in ""|*[!0-9]*) return 1 ;; esac
     rem=$(awk -v b="$b" 'BEGIN { printf "%.0f", b % 1048576 }')
     if [ "$rem" != 0 ]; then
-        cur=$((cur + 1)); sg_tmo $SG_CHUNK_TMO truncate -s "${cur}M" "$SYSTEM_IMG" 2>/dev/null || return 1
+        cur=$((cur + 1))
+        if ! sg_tmo $SG_CHUNK_TMO truncate -s "${cur}M" "$SYSTEM_IMG" 2>/dev/null; then
+            _sg_pad=$((1048576 - rem))
+            sg_tmo $SG_CHUNK_TMO dd if=/dev/zero of="$SYSTEM_IMG" bs=1 seek="$b" count="$_sg_pad" conv=notrunc 2>/dev/null || return 1
+        fi
         want=$(awk -v c="$cur" 'BEGIN { printf "%.0f", c * 1048576 }')
         [ "$(stat -c %s "$SYSTEM_IMG" 2>/dev/null)" = "$want" ] || return 1
     fi

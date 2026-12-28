@@ -2,7 +2,10 @@
 # extend41.py <out-dir>: shipped 4.1.15 sets + every scanned kernel whose (config, all exported CRCs) equals a kernel the set
 # already lists -> <out>/<set>/{binder.ko,uinput.ko,uname-v} with the new uname-v lines appended (modules copied unchanged)
 import os, glob, hashlib, re, collections, shutil, sys
-B = "$WORK/binder-all"; OUT = sys.argv[1]
+WORK = os.environ.get("WORK")
+if not WORK:
+    sys.exit("WORK environment variable is required")
+B = os.path.join(WORK, "binder-all"); OUT = sys.argv[1]
 sets = {}; setfiles = {}
 for f in glob.glob(B + "/veradroid-pw6/kmod/4.1.15-lab126/*/uname-v"):
     s = os.path.basename(os.path.dirname(f)); setfiles[s] = [l.rstrip("\n") for l in open(f) if l.strip()]

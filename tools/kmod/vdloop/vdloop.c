@@ -141,6 +141,7 @@ struct vdl {
 	struct mutex ctl;
 	int state;
 	int open_cnt;
+	int sysfs_added;
 	atomic_t inflight;
 	wait_queue_head_t drain;
 
@@ -159,7 +160,7 @@ struct vdl {
 	spinlock_t slow_lock;
 	struct bio_list slow;
 	struct task_struct *worker;
-	unsigned long nslow, nfast;
+	atomic_long_t nslow, nfast;
 #ifdef VD_DEBUG
 	spinlock_t dbg_lock;
 	struct list_head out;
@@ -187,7 +188,7 @@ struct vd_io {
 	bio_end_io_t *end_io;
 	void *priv;
 	atomic_t pending;		/* slow path: children + 1 */
-	int err;
+	atomic_t err;
 };
 
 /* ---------------------------------------------------------------- extents */
@@ -196,7 +197,7 @@ static struct vd_ext *vd_find(struct vdl *v, sector_t s)
 {
 	unsigned int lo = 0, hi = v->next;
 	while (lo < hi) {
-		unsigned int mid = (lo + hi) / 2;
+		unsigned int mid = lo + (hi - lo) / 2U;
 		struct vd_ext *e = &v->ext[mid];
 		if (s < e->fsec)
 			hi = mid;
@@ -309,13 +310,13 @@ static void vd_slow_child_end(struct bio *child, int err)
 	struct vdl *v = io->v;
 
 	if (err)
-		io->err = err;
+		atomic_cmpxchg(&io->err, 0, err);
 	else if (!test_bit(BIO_UPTODATE, &child->bi_flags))
-		io->err = -EIO;
+		atomic_cmpxchg(&io->err, 0, -EIO);
 	bio_put(child);
 	if (atomic_dec_and_test(&io->pending)) {
 		struct bio *bio = io->bio;
-		int e = io->err;
+		int e = atomic_read(&io->err);
 		vd_dbg_del(v, io);
 		mempool_free(io, vd_io_pool);
 		bio_endio(bio, e);
@@ -348,7 +349,7 @@ static void vd_slow_one(struct vdl *v, struct bio *bio)
 	io = mempool_alloc(vd_io_pool, GFP_NOIO);
 	io->v = v;
 	io->bio = bio;
-	io->err = 0;
+	atomic_set(&io->err, 0);
 	atomic_set(&io->pending, 1);
 	vd_dbg_add(v, io, bio, 0, 2);
 	vd_for_each_seg(bio) {
@@ -359,13 +360,17 @@ static void vd_slow_one(struct vdl *v, struct bio *bio)
 			unsigned int n;
 			struct bio *c;
 			if (!e) {
-				io->err = -EIO;
+				atomic_cmpxchg(&io->err, 0, -EIO);
 				goto out;
 			}
 			n = len;
 			if ((sector_t)(n >> 9) > e->fsec + e->nr - s)
 				n = (unsigned int)(e->fsec + e->nr - s) << 9;
 			c = bio_alloc_bioset(GFP_NOIO, 1, vd_bs);
+			if (!c) {
+				atomic_cmpxchg(&io->err, 0, -ENOMEM);
+				goto out;
+			}
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 7, 0)
 			c->bi_destructor = vd_bio_destructor;
 #endif
@@ -375,12 +380,12 @@ static void vd_slow_one(struct vdl *v, struct bio *bio)
 			c->bi_private = io;
 			if (bio_add_page(c, pg, n, off) != n) {
 				bio_put(c);
-				io->err = -EIO;
+				atomic_cmpxchg(&io->err, 0, -EIO);
 				goto out;
 			}
 			atomic_inc(&io->pending);
 			submit_bio(rw & ~REQ_FLUSH, c);
-			v->nslow++;
+			atomic_long_inc(&v->nslow);
 			off += n;
 			len -= n;
 			s += n >> 9;
@@ -388,7 +393,7 @@ static void vd_slow_one(struct vdl *v, struct bio *bio)
 	}
 out:
 	if (atomic_dec_and_test(&io->pending)) {
-		int e = io->err;
+		int e = atomic_read(&io->err);
 		vd_dbg_del(v, io);
 		mempool_free(io, vd_io_pool);
 		bio_endio(bio, e);
@@ -400,13 +405,15 @@ static int vd_worker(void *data)
 {
 	struct vdl *v = data;
 
-	while (!kthread_should_stop()) {
+	for (;;) {
 		struct bio *bio;
 		set_current_state(TASK_INTERRUPTIBLE);
 		spin_lock_irq(&v->slow_lock);
 		bio = bio_list_pop(&v->slow);
 		spin_unlock_irq(&v->slow_lock);
 		if (!bio) {
+			if (kthread_should_stop())
+				break;
 			schedule();
 			continue;
 		}
@@ -464,12 +471,30 @@ static VD_MRF_RET vd_make_request(struct request_queue *q, struct bio *bio)
 	vd_dbg_add(v, io, bio, e ? e->psec + (s - e->fsec) : 0, e && e->bd != v->fsbdev);
 #ifdef VD_CLONE
 	{
+		unsigned int nvecs = bio->bi_vcnt ? (unsigned int)bio->bi_vcnt : 1U;
+		struct bio *c;
+		if (nvecs > BIO_MAX_PAGES) {
+			vd_dbg_del(v, io);
+			mempool_free(io, vd_io_pool);
+			bio_endio(bio, -EIO);
+			vd_put_inflight(v);
+			return VD_MRF_DONE;
+		}
 		/* Before immutable biovecs (3.14) the driver that completes a bio advances it in place: bi_idx, and bv_offset /
 		 * bv_len of a vec it completed only partly (mmc completing a request in pieces). ext4 on 3.10 then reads
 		 * bv_offset / bv_len in its completion to see which buffers of the page were written: on a changed vec it never
 		 * ends the page's writeback, and sync / umount hang for ever (KT3 3.10.53 emulator, props.orig). So the caller's
 		 * bio is never sent down here: a clone is (device-mapper does the same on these kernels). */
-		struct bio *c = bio_alloc_bioset(GFP_NOIO, bio->bi_max_vecs, vd_bs);
+		c = bio_alloc_bioset(GFP_NOIO, nvecs, vd_bs);
+		if (!c || c->bi_max_vecs < bio->bi_vcnt) {
+			if (c)
+				bio_put(c);
+			vd_dbg_del(v, io);
+			mempool_free(io, vd_io_pool);
+			bio_endio(bio, -ENOMEM);
+			vd_put_inflight(v);
+			return VD_MRF_DONE;
+		}
 		__bio_clone(c, bio);
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 7, 0)
 		c->bi_destructor = vd_bio_destructor;
@@ -480,7 +505,7 @@ static VD_MRF_RET vd_make_request(struct request_queue *q, struct bio *bio)
 		c->bi_bdev = e ? e->bd : v->tbdev;
 		if (e)
 			BI_SECTOR(c) = e->psec + (s - e->fsec);
-		v->nfast++;
+		atomic_long_inc(&v->nfast);
 		generic_make_request(c);
 		return VD_MRF_DONE;
 	}
@@ -493,7 +518,7 @@ static VD_MRF_RET vd_make_request(struct request_queue *q, struct bio *bio)
 	if (e)
 		BI_SECTOR(bio) = e->psec + (s - e->fsec);
 #endif
-	v->nfast++;
+	atomic_long_inc(&v->nfast);
 	generic_make_request(bio);
 	return VD_MRF_DONE;
 }
@@ -505,21 +530,35 @@ static int vd_merge_bvec(struct request_queue *q, struct bvec_merge_data *bvm, s
 	struct vd_ext *e;
 	sector_t room;
 	long max;
+	int ret;
 
-	if (v->state != VD_ATTACHED)
-		return bv->bv_len;
+	atomic_inc(&v->inflight);
+	smp_mb();
+	if (unlikely(v->state != VD_ATTACHED)) {
+		ret = bv->bv_len;
+		goto out;
+	}
 	e = vd_find(v, bvm->bi_sector);
-	if (!e)
-		return bvm->bi_size ? 0 : bv->bv_len;
+	if (!e) {
+		ret = bvm->bi_size ? 0 : bv->bv_len;
+		goto out;
+	}
 	room = e->fsec + e->nr - bvm->bi_sector;
-	if (room > (1U << 22))
-		return bv->bv_len;
+	if (room > (1U << 22)) {
+		ret = bv->bv_len;
+		goto out;
+	}
 	max = ((long)room << 9) - (long)bvm->bi_size;
 	if (max < 0)
 		max = 0;
-	if (max <= bv->bv_len && bvm->bi_size == 0)
-		return bv->bv_len;	/* the first page always fits (a split bio is handled by the worker) */
-	return max < bv->bv_len ? max : bv->bv_len;
+	if (max <= bv->bv_len && bvm->bi_size == 0) {
+		ret = bv->bv_len;	/* the first page always fits (a split bio is handled by the worker) */
+		goto out;
+	}
+	ret = max < bv->bv_len ? (int)max : (int)bv->bv_len;
+out:
+	vd_put_inflight(v);
+	return ret;
 }
 
 /* ---------------------------------------------------------------- helpers */
@@ -659,7 +698,12 @@ static int vd_map(struct vdl *v)
 						continue;
 					}
 					if (v->next == cap) {
-						struct vd_ext *x = vmalloc(cap * 2 * sizeof(*ext));
+						struct vd_ext *x;
+						if (cap > UINT_MAX / 2U || (size_t)cap * 2U > SIZE_MAX / sizeof(*ext)) {
+							vfree(ext);
+							return -ENOMEM;
+						}
+						x = vmalloc((size_t)cap * 2U * sizeof(*ext));
 						if (!x) { vfree(ext); return -ENOMEM; }
 						memcpy(x, ext, cap * sizeof(*ext));
 						vfree(ext); ext = x; cap *= 2;
@@ -680,7 +724,12 @@ static int vd_map(struct vdl *v)
 				l->nr += ns;
 			} else {
 				if (v->next == cap) {
-					struct vd_ext *x = vmalloc(cap * 2 * sizeof(*ext));
+					struct vd_ext *x;
+					if (cap > UINT_MAX / 2U || (size_t)cap * 2U > SIZE_MAX / sizeof(*ext)) {
+						vfree(ext);
+						return -ENOMEM;
+					}
+					x = vmalloc((size_t)cap * 2U * sizeof(*ext));
 					if (!x) { vfree(ext); return -ENOMEM; }
 					memcpy(x, ext, cap * sizeof(*ext));
 					vfree(ext); ext = x; cap *= 2;
@@ -765,19 +814,31 @@ static int vd_try_lower(struct vdl *v, const char *path, unsigned long long off)
 	/* Split every extent. The whole partition pages in its middle belong to the image alone: they go straight to the
 	 * partition. A partial page at either end shares its page with other vfat data, which loop0 may read-modify-write
 	 * through the partition's page cache: those sectors keep going through loop0, so they stay coherent with it. */
+	r = -EINVAL;
+	if (!v->next)
+		goto out;
 	r = -ENOMEM;
-	nx = vmalloc(v->next * 3 * sizeof(*nx));
+	if (v->next > UINT_MAX / 3U || (size_t)v->next * 3U > SIZE_MAX / sizeof(*nx))
+		goto out;
+	nx = vmalloc((size_t)v->next * 3U * sizeof(*nx));
 	if (!nx)
 		goto out;
 	for (i = 0; i < v->next; i++) {
 		struct vd_ext *e = &v->ext[i];
-		sector_t ps = e->psec + lo, pe = ps + e->nr;
-		sector_t ma = (ps + P - 1) & ~(P - 1), mb = pe & ~(P - 1);
-		if (pe > psz) {
+		sector_t ps, pe, ma, mb;
+		if (e->psec > psz || lo > psz - e->psec || e->nr > psz - (e->psec + lo)) {
 			printk(KERN_WARNING VD_NAME ": extent %u lies beyond the end of %s, staying in mode 1\n", i, path);
 			r = -EINVAL;
 			goto out;
 		}
+		ps = e->psec + lo;
+		pe = ps + e->nr;
+		if (ps > (~(sector_t)0) - (P - 1)) {
+			r = -EINVAL;
+			goto out;
+		}
+		ma = (ps + P - 1) & ~(P - 1);
+		mb = pe & ~(P - 1);
 		if (mb <= ma) {
 			nx[n++] = *e;
 			continue;
@@ -907,10 +968,16 @@ static int vd_attach(struct vdl *v, const char *path, const char *lower, unsigne
 	v->file = f;
 	v->inode = inode;
 	mutex_lock(&inode->i_mutex);
-	if (!IS_SWAPFILE(inode)) {
-		inode->i_flags |= S_SWAPFILE;	/* no truncate / unlink while we own its blocks */
-		v->set_swapfile = 1;
+	if (IS_SWAPFILE(inode)) {
+		mutex_unlock(&inode->i_mutex);
+		atomic_inc(&inode->i_writecount);
+		fput(f);
+		v->file = NULL;
+		v->inode = NULL;
+		return -EBUSY;
 	}
+	inode->i_flags |= S_SWAPFILE;	/* no truncate / unlink while we own its blocks */
+	v->set_swapfile = 1;
 	mutex_unlock(&inode->i_mutex);
 	v->fsbdev = inode->i_sb->s_bdev;
 	v->tbdev = v->fsbdev;
@@ -978,6 +1045,8 @@ static int vd_detach(struct vdl *v, struct block_device *bdev)
 	smp_mb();
 	wait_event(v->drain, atomic_read(&v->inflight) == 0);
 	blkdev_issue_flush(v->tbdev, GFP_KERNEL, NULL);
+	if (v->fsbdev && v->tbdev != v->fsbdev)
+		blkdev_issue_flush(v->fsbdev, GFP_KERNEL, NULL);
 	/* anybody's buffered reads of the image (vfat page cache, or in mode 2 the partition's) may hold
 	 * pages older than what we wrote: drop them before the image is used the normal way again */
 	r = vd_invalidate(v->inode->i_mapping, 0, -1);
@@ -988,14 +1057,16 @@ static int vd_detach(struct vdl *v, struct block_device *bdev)
 		if (r)
 			printk(KERN_ERR VD_NAME ": %s: could not drop stale partition pages (%d)\n", v->disk->disk_name, r);
 	}
-	printk(KERN_INFO VD_NAME ": %s detached (fast %lu, split %lu)\n", v->disk->disk_name, v->nfast, v->nslow);
+	printk(KERN_INFO VD_NAME ": %s detached (fast %ld, split %ld)\n", v->disk->disk_name,
+	       atomic_long_read(&v->nfast), atomic_long_read(&v->nslow));
 	set_capacity(v->disk, 0);
 	if (bdev) {
 		invalidate_bdev(bdev);
 		bd_set_size(bdev, 0);
 	}
 	vd_release_backing(v);
-	v->nfast = v->nslow = 0;
+	atomic_long_set(&v->nfast, 0);
+	atomic_long_set(&v->nslow, 0);
 	v->state = VD_FREE;
 	return 0;
 }
@@ -1124,21 +1195,34 @@ static ssize_t vd_show_zero(struct device *dev, struct device_attribute *attr, c
 static ssize_t vd_show_dio(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct vdl *v = dev_vdl(dev);
+	int val;
 	/* 1 = no duplicate copies at all (mode 2). In mode 1 the partition under the vfat still caches
 	 * what we read through it, so the host's dedup keeps dropping that one */
-	return sprintf(buf, "%d\n", v->state == VD_ATTACHED && v->mode == 2);
+	mutex_lock(&v->ctl);
+	val = (v->state == VD_ATTACHED && v->mode == 2);
+	mutex_unlock(&v->ctl);
+	return scnprintf(buf, PAGE_SIZE, "%d\n", val);
 }
 
 static ssize_t vd_show_mode(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct vdl *v = dev_vdl(dev);
-	return sprintf(buf, "%d\n", v->state == VD_ATTACHED ? v->mode : 0);
+	int mode;
+	mutex_lock(&v->ctl);
+	mode = (v->state == VD_ATTACHED ? v->mode : 0);
+	mutex_unlock(&v->ctl);
+	return scnprintf(buf, PAGE_SIZE, "%d\n", mode);
 }
 
 static ssize_t vd_show_extents(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct vdl *v = dev_vdl(dev);
-	return sprintf(buf, "%u fast=%lu split=%lu\n", v->state == VD_ATTACHED ? v->next : 0, v->nfast, v->nslow);
+	unsigned int next;
+	mutex_lock(&v->ctl);
+	next = (v->state == VD_ATTACHED ? v->next : 0);
+	mutex_unlock(&v->ctl);
+	return scnprintf(buf, PAGE_SIZE, "%u fast=%ld split=%ld\n", next,
+			 atomic_long_read(&v->nfast), atomic_long_read(&v->nslow));
 }
 
 static ssize_t vd_show_debug(struct device *dev, struct device_attribute *attr, char *buf)
@@ -1152,18 +1236,21 @@ static ssize_t vd_show_debug(struct device *dev, struct device_attribute *attr, 
 	for (b = v->slow.head; b; b = b->bi_next)
 		slow++;
 	spin_unlock_irqrestore(&v->slow_lock, fl);
-	n = sprintf(buf, "inflight=%d queued_slow=%d fast=%lu split=%lu\n", atomic_read(&v->inflight), slow, v->nfast, v->nslow);
+	n = scnprintf(buf, PAGE_SIZE, "inflight=%d queued_slow=%d fast=%ld split=%ld\n",
+		      atomic_read(&v->inflight), slow,
+		      atomic_long_read(&v->nfast), atomic_long_read(&v->nslow));
 #ifdef VD_DEBUG
-	n += sprintf(buf + n, "bvec_changed=%lu last_sec=%lu\n", v->bvchg, v->bvchg_sec);
+	n += scnprintf(buf + n, PAGE_SIZE - n, "bvec_changed=%lu last_sec=%lu\n", v->bvchg, v->bvchg_sec);
 	{
 		struct vd_io *io;
 		spin_lock_irqsave(&v->dbg_lock, fl);
 		list_for_each_entry(io, &v->out, node) {
-			if (n > PAGE_SIZE - 200)
+			if (n >= PAGE_SIZE - 200)
 				break;
-			n += sprintf(buf + n, "kind=%d sec=%llu ->%llu size=%u rw=%lx age=%lums pending=%d\n", io->kind,
-				     (unsigned long long)io->sec, (unsigned long long)io->mapped, io->size, io->rw,
-				     (jiffies - io->t) * 1000 / HZ, io->kind == 2 ? atomic_read(&io->pending) : -1);
+			n += scnprintf(buf + n, PAGE_SIZE - n, "kind=%d sec=%llu ->%llu size=%u rw=%lx age=%lums pending=%d\n",
+				       io->kind, (unsigned long long)io->sec, (unsigned long long)io->mapped,
+				       io->size, io->rw, (jiffies - io->t) * 1000 / HZ,
+				       io->kind == 2 ? atomic_read(&io->pending) : -1);
 		}
 		spin_unlock_irqrestore(&v->dbg_lock, fl);
 	}
@@ -1238,7 +1325,10 @@ static void vd_free_one(struct vdl *v)
 {
 	if (v->disk) {
 		if (v->disk->flags & GENHD_FL_UP) {
-			sysfs_remove_group(&disk_to_dev(v->disk)->kobj, &vd_group);
+			if (v->sysfs_added) {
+				sysfs_remove_group(&disk_to_dev(v->disk)->kobj, &vd_group);
+				v->sysfs_added = 0;
+			}
 			del_gendisk(v->disk);
 		}
 		put_disk(v->disk);
@@ -1308,6 +1398,7 @@ static int __init vd_init(void)
 		r = sysfs_create_group(&disk_to_dev(v->disk)->kobj, &vd_group);
 		if (r)
 			goto e_devs;
+		v->sysfs_added = 1;
 	}
 	printk(KERN_INFO VD_NAME ": %d devices, major %d\n", max_devs, vd_major);
 	return 0;

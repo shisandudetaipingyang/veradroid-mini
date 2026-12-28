@@ -218,33 +218,36 @@ appslim_bloat_plugins() {
             ab_list="app_baidu_sdk_remote app_e_qq_com_dex app_e_qq_com_plugin app_qm app_sodler ksad_dynamic kwad_ex files/p_plugins files/lywm files/__xadsdk__remote__final__running__.dex" ;;
         *) return 0 ;;
     esac
-    [ -d "$ab_root" ] || return 0
+    [ -d "$ab_root" ] && [ ! -L "$ab_root" ] || return 0
     if [ "$2" = on ]; then
         if [ -n "$ab_mk" ]; then
             ab_new=
-            [ -d "$ab_root/$ab_mk" ] || { mkdir -p "$ab_root/$ab_mk" 2>/dev/null && ab_new=new; }
-            appslim_fix_dir "$ab_root" "$ab_root/$ab_mk" "$ab_new"
+            if [ ! -L "$ab_root/$ab_mk" ]; then
+                [ -d "$ab_root/$ab_mk" ] || { mkdir -p "$ab_root/$ab_mk" 2>/dev/null && ab_new=new; }
+                [ -d "$ab_root/$ab_mk" ] && [ ! -L "$ab_root/$ab_mk" ] && appslim_fix_dir "$ab_root" "$ab_root/$ab_mk" "$ab_new"
+            fi
         fi
         ab_n=0
         for ab_rel in $ab_list; do
             ab_t="$ab_root/$ab_rel"
+            [ -L "$ab_t" ] && continue
             if [ -d "$ab_t" ] || [ ! -e "$ab_t" ]; then
                 rm -rf "$ab_t" 2>/dev/null
-                touch "$ab_t" 2>/dev/null && chmod 000 "$ab_t" 2>/dev/null && ab_n=$((ab_n + 1))
+                touch "$ab_t" 2>/dev/null && [ ! -L "$ab_t" ] && chmod 000 "$ab_t" 2>/dev/null && ab_n=$((ab_n + 1))
             fi
         done
         if [ "$1" = "net.cpwxw.cpfiction" ]; then
             for ab_t in "$ab_root"/app_e_qq_com_*; do
-                [ -d "$ab_t" ] && rm -rf "$ab_t" 2>/dev/null && ab_n=$((ab_n + 1))
+                [ -d "$ab_t" ] && [ ! -L "$ab_t" ] && rm -rf "$ab_t" 2>/dev/null && ab_n=$((ab_n + 1))
             done
         fi
         [ "$ab_n" -gt 0 ] && t "appslim: $1 blocked $ab_n non-reading dynamic plugins"
     else
         for ab_rel in $ab_list; do
             ab_t="$ab_root/$ab_rel"
-            [ -f "$ab_t" ] && [ ! -s "$ab_t" ] && rm -f "$ab_t" 2>/dev/null
+            [ -f "$ab_t" ] && [ ! -L "$ab_t" ] && [ ! -s "$ab_t" ] && rm -f "$ab_t" 2>/dev/null
         done
-        [ -n "$ab_mk" ] && appslim_fix_dir "$ab_root" "$ab_root/$ab_mk"
+        [ -n "$ab_mk" ] && [ ! -L "$ab_root/$ab_mk" ] && appslim_fix_dir "$ab_root" "$ab_root/$ab_mk"
     fi
     return 0
 }

@@ -53,7 +53,12 @@ if [ -z "$VERADROID_DETACHED" ]; then
     vd_slog "start requested (${1:-$SYSTEM_APP}), pid $$, image $(grep -q " $SYS " /proc/mounts && echo mounted || echo NOT-mounted)"
     # 没有 setsid / env 时 exec 失败，sh 当场退出、没有任何提示：先看在不在，不在就不脱离，原地接着启动
     if command -v setsid >/dev/null 2>&1 && command -v env >/dev/null 2>&1; then
-        exec env -i VERADROID_DETACHED=1 PATH="$PATH" setsid sh "$0" "$@" </dev/null
+        exec env -i VERADROID_DETACHED=1 PATH="$PATH" \
+            ${VD:+VD="$VD"} \
+            ${VD_DIRECT_BOOT:+VD_DIRECT_BOOT="$VD_DIRECT_BOOT"} \
+            ${LOOP_KMOD:+LOOP_KMOD="$LOOP_KMOD"} \
+            ${VD_BT_FORCE:+VD_BT_FORCE="$VD_BT_FORCE"} \
+            setsid sh "$0" "$@" </dev/null
     fi
     vd_slog "no setsid/env on this firmware: starting without detaching"
     VERADROID_DETACHED=1
@@ -307,7 +312,6 @@ if [ "${CPU_CORES:-1}" -gt 1 ] 2>/dev/null && [ "${_epd_mt:-0}" -ge 650000 ] 2>/
     _epd_p=$(cat "$W/epd.pid" 2>/dev/null)
     [ -n "$_epd_p" ] && chrt -f -p 25 "$_epd_p" >/dev/null 2>&1 && t "[rt] veradroid-epd (pid $_epd_p) set to SCHED_FIFO 25" || true
 fi; }
-        type lock_reset_check >/dev/null 2>&1 && { lock_reset_check; lock_request; }
         rm -f $W/frozen
         ( sleep 1; rm -f $X/ctl/sleep; epd_send REDRAW ) &
         start_helpers
@@ -360,17 +364,6 @@ if [ -f /mnt/base-us/veradroid-mini/state/install.incomplete ] && [ -z "$VD_RECO
     t "interrupted install ${st:-?}: cannot roll back, run the installer again"
     vd_notice "VeraDroid：上次安装没有完成，请重新运行安装脚本" "VeraDroid: the last install did not finish, run the installer again"; exit 1
 fi
-# 离线更新文件夹（localupdate.sh，docs/host-settings.md）：veradroid/update/ 里放了比现在新的安装包就先校验、安装，
-# 装好后用新版本的脚本接着启动。只看文件名的检查很快；没有包时什么都不做。装过一次（成功或失败）的包会被删掉 / 改名，不会每次重试。
-if [ -z "$VD_LOCALUPD" ] && ls "$VD"/update/veradroid-*-*.tar.gz "$VD"/update/VeraDroid-Offline*.zip >/dev/null 2>&1; then
-    export VD_LOCALUPD=1
-    exec >>/tmp/veradroid-mini-stop.log 2>&1
-    if cp "$VD/boot/lib/localupdate.sh" $W/localupdate.sh 2>/dev/null && ( cd / && sh $W/localupdate.sh install ) </dev/null; then
-        t "local update installed, restarting with the new version"
-        exec sh "$VD/boot/veradroid.sh" "$@"
-    fi
-    storage_mount; log_reopen
-fi
 if ! mkdir $W/starting 2>/dev/null; then
     op=$(cat $W/starting/pid 2>/dev/null)
     if vd_lock_alive "$op"; then t "already starting (pid $op), ignored"; framework_paused || vd_notice "VeraDroid 正在启动，请稍候" "VeraDroid is starting, please wait" 5; exit 0; fi
@@ -411,7 +404,6 @@ if [ -x "$VD/bin/vdprefetch" ]; then
     _pf_mt=$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo 2>/dev/null)
     if [ "${_pf_mt:-0}" -ge 650000 ] 2>/dev/null; then
         _pf_mb=112
-        _pf_mlock=0; [ "${_pf_mt:-0}" -ge 900000 ] 2>/dev/null && _pf_mlock=12
         _pf_old=$(cat $W/vdprefetch.pid 2>/dev/null); [ -n "$_pf_old" ] && kill "$_pf_old" 2>/dev/null; rm -f $W/vdprefetch.pid
         (
             _pf_list=""
@@ -432,11 +424,7 @@ if [ -x "$VD/bin/vdprefetch" ]; then
                 [ -f "$_pf_f" ] && _pf_list="$_pf_list $_pf_f"
             done
             if [ -n "$_pf_list" ]; then
-                if [ "$_pf_mlock" -gt 0 ]; then
-                    "$VD/bin/vdprefetch" -m "$_pf_mb" -f 48 --mlock-mb "$_pf_mlock" --pidfile "$W/vdprefetch.pid" $_pf_list
-                else
-                    "$VD/bin/vdprefetch" -m "$_pf_mb" -f 48 $_pf_list
-                fi
+                "$VD/bin/vdprefetch" -m "$_pf_mb" -f 48 $_pf_list
             fi
         ) </dev/null >>"$LOG" 2>&1 &
     fi

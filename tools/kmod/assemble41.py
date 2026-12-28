@@ -2,7 +2,10 @@
 # assemble41.py <out> <name>=<model>/<version> ...: new 4.1.15 sets (build-fw.sh output in kmod-pkg) + every scanned kernel
 # whose (config, all exported CRCs) equals the one the set was built against -> <out>/<name>/{binder.ko,uinput.ko,uname-v}
 import os, sys, glob, hashlib, re, shutil
-B = "$WORK/binder-all"; OUT = sys.argv[1]
+WORK = os.environ.get("WORK")
+if not WORK:
+    sys.exit("WORK environment variable is required")
+B = os.path.join(WORK, "binder-all"); OUT = sys.argv[1]
 def key(d):
     return (hashlib.md5("".join(sorted(l for l in open(d + "/config") if l.startswith("CONFIG"))).encode()).hexdigest(),
             hashlib.md5("".join(sorted(l for l in open(d + "/crcs") if l.strip())).encode()).hexdigest())

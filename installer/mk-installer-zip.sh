@@ -58,14 +58,14 @@ __VERADROID_MINI_BOOTSTRAP_EOF__
 # 之后加的存储预检、binder 预检、机型识别都没生效）。联网时先取线上最新的 bootstrap-mini.sh，取不到（离线）再用内嵌的。
 BS_URL=${MINI_BOOTSTRAP_URL:-https://veradroid.wenjin.jp/static/bootstrap-mini.sh}
 if command -v curl >/dev/null 2>&1; then
-    for _tls in "" "-k"; do
-        if curl -fsSL $_tls --connect-timeout 8 --speed-time 20 --speed-limit 1024 --max-time 60 "$BS_URL" -o "$B.net" 2>/dev/null \
-           && [ -s "$B.net" ] && grep -q '^MINI_BUILD=' "$B.net" && sh -n "$B.net" 2>/dev/null; then
-            mv -f "$B.net" "$B.part"
-            break
-        fi
+    _ca=""
+    [ -s "$VD/boot/cacert.pem" ] && _ca="$VD/boot/cacert.pem"
+    if curl -fsSL ${_ca:+--cacert "$_ca"} --connect-timeout 8 --speed-time 20 --speed-limit 1024 --max-time 60 "$BS_URL" -o "$B.net" 2>/dev/null \
+       && [ -s "$B.net" ] && grep -q '^MINI_BUILD=' "$B.net" && sh -n "$B.net" 2>/dev/null; then
+        mv -f "$B.net" "$B.part"
+    else
         rm -f "$B.net" 2>/dev/null
-    done
+    fi
 fi
 
 if [ -s "$B.part" ] && sh -n "$B.part" 2>/dev/null; then

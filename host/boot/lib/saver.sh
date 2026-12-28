@@ -67,7 +67,7 @@ saver_cached() {   # 桌面转好的灰度 PNG：有、不是链接、.src 和�
 saver_complete() { # 没传完 / 截断的 JPEG、PNG（fbink 照样画出半张，剩下黑的灰的）：最后 4 KB 里要有 FF D9 / IEND（桌面 SaverFormat.complete 同一规则）
     case "$skind" in
     jpeg) tail -c 4096 "$1" 2>/dev/null | od -An -v -tx1 2>/dev/null | tr '\n' ' ' | tr -s ' ' | grep -q 'ff d9' ;;
-    png) tail -c 4096 "$1" 2>/dev/null | grep -q IEND ;;
+    png) tail -c 4096 "$1" 2>/dev/null | LC_ALL=C grep -aq IEND ;;
     *) return 0 ;;
     esac
 }
@@ -97,6 +97,7 @@ saver_cmd() {
         mem_kb=$(sed -n 's/^MemTotal:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null | head -1)
         maxall=$SAVER_MAXALL
         [ -n "$mem_kb" ] && [ "$mem_kb" -le 600000 ] && maxall=25165824
+        [ -n "$mem_kb" ] && [ "$mem_kb" -le 400000 ] && maxall=6291456
         n=0; tot=0; : > $X/saver.tmp/.skipped; : > $X/saver.tmp/.cached
         for f in "$VD"/screensaver/*; do
             [ -f "$f" ] && [ ! -L "$f" ] || continue

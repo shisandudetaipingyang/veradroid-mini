@@ -89,22 +89,20 @@ DROP_PREFIXES = (
     "android.provider.CalendarContract",
     "android.provider.CallLog",
     "android.provider.VoicemailContract",
-    # E-ink Mini dead/on-demand subsystems (still in boot classpath, loaded on demand if ever needed)
-    "android.media.",
+    # E-ink Mini dead/on-demand subsystems.
+    # NOTE: android.media., android.net.wifi., android.preference., and android.webkit.
+    # are intentionally kept preloaded so WeRead & :seg multi-process share Zygote COW pages.
     "org.apache.http.",
     "android.transition.",
-    "android.net.wifi.",
     "android.ddm.",
     "android.app.trust.",
     "android.view.textservice.",
     "com.android.internal.textservice.",
     "android.graphics.pdf.",
-    "android.preference.",
     "com.android.internal.appwidget.",
     "android.gesture.",
     "android.hardware.Sensor",
     "android.hardware.display.WifiDisplay",
-    "android.webkit.",
 )
 
 
@@ -158,10 +156,20 @@ def main() -> int:
     if out_path is None:
         sys.stdout.write(payload)
     else:
-        tmp_path = out_path + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.write(payload)
-        os.replace(tmp_path, out_path)
+        import tempfile
+        out_dir = os.path.dirname(os.path.abspath(out_path)) or "."
+        fd, tmp_path = tempfile.mkstemp(prefix=".preloaded.", suffix=".tmp", dir=out_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+            os.chmod(tmp_path, 0o644)
+            os.replace(tmp_path, out_path)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
 
     total = kept + dropped
     pct = (dropped * 100.0 / total) if total > 0 else 0.0

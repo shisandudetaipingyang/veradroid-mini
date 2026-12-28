@@ -275,21 +275,22 @@ diag_upload() {
     rc=0; r=; file=; _try=0; _insec=
     while [ $_try -lt 2 ]; do
         _try=$((_try + 1))
+        _ca=$(type vd_cacert_path >/dev/null 2>&1 && vd_cacert_path 2>/dev/null || true)
+        _caf=""; [ -n "$_ca" ] && _caf="--cacert $_ca"
         rc=0
-        r=$(curl $_co $_insec -sS --connect-timeout 20 --max-time 180 -H "Expect:" -w '\nhttp=%{http_code}' -F "device_id=$id" -F "model=$hwmodel" -F "version=$ver" -F "file=@$tgz" "$DIAG_URL" 2>&1) || rc=$?
+        r=$(curl $_co $_caf -sS --connect-timeout 20 --max-time 180 -H "Expect:" -w '\nhttp=%{http_code}' -F "device_id=$id" -F "model=$hwmodel" -F "version=$ver" -F "file=@$tgz" "$DIAG_URL" 2>&1) || rc=$?
         file=$(printf '%s' "$r" | sed -n 's/.*"file" *: *"\([A-Za-z0-9._-]\{1,80\}\)".*/\1/p' | head -1)
         [ -n "$file" ] && break
-        if { [ "$rc" = 60 ] || [ "$rc" = 77 ]; } && [ -z "$_insec" ]; then
-            t "diag upload: TLS CA verify failed (rc=$rc), retrying with -k"
-            _insec=-k
-            continue
+        if [ "$rc" = 60 ] || [ "$rc" = 77 ]; then
+            t "diag upload: TLS CA verify failed (rc=$rc); refusing insecure fallback"
+            break
         fi
         [ $_try -lt 2 ] && sleep 3
     done
     rm -f "$tgz"
     echo "$r" > "$d/upload-result.txt"
     if [ -n "$file" ]; then
-        diag_result ok=1 "id=$file"; t "diag upload ok: $file (${sz}B${_insec:+, tls-fallback})"
+        diag_result ok=1 "id=$file"; t "diag upload ok: $file (${sz}B)"
     else
         # 原因只留普通字符（会显示在桌面上），最多 120 个
         e=$(printf '%s' "$r" | tr '\n' ' ' | tr -cd 'A-Za-z0-9 .:=,_/()-' | cut -c1-120)
@@ -510,10 +511,6 @@ bg_trim_pkg() {
         fi
     ) </dev/null >/dev/null 2>&1 3>&- &
 }
-# legacy 整包更新：后台脱离 cmd/watchdog 进程；优先直连主站 static/bootstrap-legacy.sh，仅在 network.conf 显式配置 VD_DIRECT 时先试直链；白名单解析 network.conf
-do_fullupdate() {
-    ( setsid sh -c 'm=$(cat /mnt/base-us/system/veradroid-mini/model 2>/dev/null || cat /mnt/base-us/veradroid-mini/model 2>/dev/null); case "$m" in ""|pw6) ;; *) export VD_MODEL="$m" VD_EXPERIMENTAL=1 ;; esac; case "$(uname -r)" in 3.*|4.1.*) export VD_EXPERIMENTAL=1 VD_EMUONLY_OK=1 ;; esac; [ "$(cat /mnt/base-us/veradroid-mini/tested 2>/dev/null)" = emulator-only ] && export VD_EMUONLY_OK=1; _ch=$(cat /mnt/base-us/veradroid-mini/channel 2>/dev/null | tr -d "\r\n"); [ -n "$_ch" ] || _ch=$(sed -n "s/^UPDATE_CHANNEL=//p" /mnt/base-us/system/veradroid-mini/settings.conf 2>/dev/null | tail -1 | tr -d "\r\n"); [ "$_ch" = beta ] && export VD_CHANNEL=beta; export VD_FROM_HOME=1; B=/tmp/vd-fullupdate-bootstrap.sh; cd /; U=/dev/shm/veradroid-mini/kfb/ctl/update.status; VD_PROXY=; VD_IP=; VD_DNS=; VD_DIRECT=; _nc=/mnt/base-us/veradroid-mini/network.conf; if [ -f "$_nc" ] && [ ! -L "$_nc" ]; then while IFS= read -r _l || [ -n "$_l" ]; do _l=$(printf "%s" "$_l" | tr -d "\r"); case "$_l" in VD_PROXY=*) _v=$(printf "%s" "${_l#VD_PROXY=}" | sed "s/^[\" ]*//; s/[\" ]*$//"); case "$_v" in ""|*[!A-Za-z0-9._:/@-]*) ;; *) VD_PROXY=$_v ;; esac ;; VD_IP=*) _v=$(printf "%s" "${_l#VD_IP=}" | sed "s/^[\" ]*//; s/[\" ]*$//"); case "$_v" in ""|*[!0-9.]*) ;; *) VD_IP=$_v ;; esac ;; VD_DNS=*) _v=$(printf "%s" "${_l#VD_DNS=}" | sed "s/^[\" ]*//; s/[\" ]*$//"); case "$_v" in ""|*[!0-9.,]*) ;; *) VD_DNS=$_v ;; esac ;; VD_DIRECT=*) _v=$(printf "%s" "${_l#VD_DIRECT=}" | sed "s/^[\" ]*//; s/[\" ]*$//"); case "$_v" in http://*|https://*) case "$_v" in *[!A-Za-z0-9._:/-]*) ;; *) VD_DIRECT=$_v ;; esac ;; esac ;; esac; done < "$_nc"; fi; CO=; [ -n "$VD_PROXY" ] && CO="$CO -x $VD_PROXY"; [ -n "$VD_IP" ] && CO="$CO --resolve veradroid.wenjin.jp:443:$VD_IP --resolve veradroid.wenjin.jp:80:$VD_IP"; [ -n "$VD_DNS" ] && CO="$CO --dns-servers $VD_DNS"; printf "state=checking\nstep=net\nlabel=正在连接更新服务器\nmode=manual\ntime=%s\n" "$(date +%s)" > $U.tmp && chmod 644 $U.tmp && mv -f $U.tmp $U; brc=1; if { [ -n "$VD_DIRECT" ] && curl $CO -fsSL --connect-timeout 8 --max-time 90 "${VD_DIRECT%/}/static/bootstrap-legacy.sh" -o "$B" && [ -s "$B" ] && sh -n "$B"; } || { curl $CO -fsSL --retry 3 --connect-timeout 20 --max-time 180 https://veradroid.wenjin.jp/static/bootstrap-legacy.sh -o "$B" && [ -s "$B" ] && sh -n "$B"; }; then sh "$B"; brc=$?; [ "$brc" = 0 ] || { grep -q "^state=error" $U 2>/dev/null || { printf "state=error\ncode=14\nlabel=更新没有装上\nline2=日志在 USB 里的 veradroid/logs/install-detail.log\ntime=%s\n" "$(date +%s)" > $U.tmp && chmod 644 $U.tmp && mv -f $U.tmp $U; }; }; else printf "state=error\ncode=13\nlabel=连不上 VeraDroid 服务器（下载安装器失败）\nline2=可能被墙或服务器在维护，不是机器的问题。可以在 存储与连接 → 网络诊断 里看看是哪一步不通。\ntime=%s\n" "$(date +%s)" > $U.tmp && chmod 644 $U.tmp && mv -f $U.tmp $U; fi; rm -f "$B"; if [ "$brc" = 0 ] && [ ! -f /mnt/base-us/veradroid-mini/state/install.incomplete ]; then i=0; while [ $i -lt 3 ]; do sleep 2; P=$(cat /dev/shm/veradroid-mini/pid 2>/dev/null); if [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then break; fi; sh /mnt/base-us/veradroid-mini/boot/veradroid.sh home; i=$((i+1)); done; fi; exit "$brc"' > /tmp/veradroid-mini-fullupdate.log 2>&1; echo $? > /tmp/veradroid-mini-fullupdate.rc ) </dev/null >/dev/null 2>&1 3>&- &
-}
 # Pillar 5: One-tap safe cache clean for WeRead (image/http/okhttp/fresco/glide + code_cache).
 # NEVER touches databases/, shared_prefs/, files/books*, or login tokens!
 mini_clean_cache() {
@@ -597,9 +594,26 @@ cmd_listen() {
         # Kindle-side scripts (action.sh, test harness) read the secret from $W/cmd.tok (host-only, not visible in the container).
         # Left open on purpose: exit / fg / status / light / warmth / poke ..., "storage info", and stop / restart: Android's own
         # android_reboot (small-patches.py) writes those two into the FIFO and cannot carry the secret.
-        case "$c" in reclaim|appset|compile|dns|localupdate|storage)
+        case "$c" in reclaim|appset|compile|dns|storage)
             _need=1; [ "$c" = storage ] && case "$a" in info|"info "*) _need=0 ;; esac
             [ $trusted = 1 ] || [ $_need = 0 ] || { t "cmd: '$c' refused from the FIFO (writable by every app; needs the host secret)"; continue; } ;;
+        esac
+        # v2.2 HostReq 权限收紧：特权动词立即要求 trusted=1；滚动升级宽限期仅保留给 mini-update / diag（且仅在 MiniStub versionCode <= 23 时放行）。
+        case "$c" in
+            directboot|quit_full|fwd|bt|mini-clean-cache|rescan_apks|nativepanel|savertrans|wereadcover)
+                [ $trusted = 1 ] || { t "cmd: '$c' refused from the FIFO (requires HostReq trusted=1)"; continue; } ;;
+            mini-update|diag)
+                if [ $trusted != 1 ]; then
+                    _ms_vc=$(awk '/name="com\.veradroid\.mini"/{ if (match($0, /versionCode="[0-9]+"/)) { v=substr($0, RSTART+13, RLENGTH-14); print v; exit } }' "$SYS/data/system/packages.xml" 2>/dev/null)
+                    case "$_ms_vc" in
+                        ''|*[!0-9]*) _ms_vc=23 ;;
+                    esac
+                    if [ "$_ms_vc" -ge 24 ] 2>/dev/null; then
+                        t "cmd: '$c' refused from the FIFO (MiniStub versionCode=$_ms_vc >= 24 requires HostReq trusted=1)"
+                        continue
+                    fi
+                    t "cmd: DEPRECATED untrusted '$c' allowed during MiniStub v$_ms_vc -> v24 rolling grace"
+                fi ;;
         esac
         case "$c" in
         exit)    # 锁屏编译中用户自己回 Kindle（锁屏上的按钮 / 手势）：记一条正常结束，下次进来照常锁屏接着编（compile.sh compile_lock_failed_before）
@@ -842,11 +856,6 @@ cmd_listen() {
         netdiag) # 桌面“网络诊断”（progress.sh 的 vp_netdiag），结果写 ctl/netdiag.status
             type vp_netdiag >/dev/null 2>&1 && ( vp_netdiag $X/ctl/netdiag.status ) </dev/null >/dev/null 2>&1 3>&- & ;;
         compile) type compile_cmd >/dev/null 2>&1 && ( compile_cmd "$a" ) </dev/null >/dev/null 2>&1 3>&- & ;;   # compile all | compile <包>（compile.sh）；进度 ctl/compile.status
-        localupdate) # 离线更新文件夹（localupdate.sh）：check = 只看文件名，结果写 ctl/update.local；install = 校验并安装
-            case "$a" in
-                check) ( VD=$VD sh $VD/boot/lib/localupdate.sh check > $X/ctl/update.local.tmp 2>/dev/null; mv -f $X/ctl/update.local.tmp $X/ctl/update.local ) 3>&- & ;;
-                install) cp $VD/boot/lib/localupdate.sh $W/localupdate.sh && ( cd / && setsid sh $W/localupdate.sh install --start ) </dev/null >/dev/null 2>&1 3>&- & ;;
-            esac ;;
         reclaim) # 清理残留空间（boot/lib/reclaim.sh）：只清 VeraDroid 自己留下的没用的东西，不动书和备份。结果：ctl/reclaim.result（mb= free= time=）
             if [ -f "$VD/boot/lib/reclaim.sh" ]; then
                 ( . "$VD/boot/lib/reclaim.sh"; vd_reclaim full >/dev/null 2>&1

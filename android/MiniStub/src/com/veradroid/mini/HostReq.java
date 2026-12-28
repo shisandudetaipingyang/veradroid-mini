@@ -11,22 +11,28 @@ import java.security.SecureRandom;
 
 /**
  * 给宿主发“需要 root 的请求”（host/boot/lib/webadmin.sh 的 wa 通道）。
- * 命令 FIFO（/dev/kfb/ctl/cmd）谁都能写，所以卸载这类动作宿主只认这条路：
+ * 命令 FIFO（/dev/kfb/ctl/cmd）谁都能写，所以特权动作宿主只认这条路：
  * 请求写进本应用私有目录 files/hostreq/<32 位十六进制>.req（别的应用进不去，宿主核对属主是本应用），
  * FIFO 里只传“wa <编号>”。宿主读完就删请求文件。
  */
 final class HostReq {
     private static final String TAG = "VeraDroidMini";
     private static final SecureRandom RNG = new SecureRandom();
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
+    private static final int MAX_LINE_LEN = 200;
 
     private HostReq() {}
 
-    /**
-     * line 是“动词 参数”（例如 "uninstall" / "uninstall purge"）。写好请求文件并通知宿主后返回请求文件，失败返回 null。
-     * 宿主读到请求就删掉它：调用方过几秒看它还在不在，就知道宿主收到没有（FIFO 是异步写的，写失败这里看不出来）。
-     */
     static File send(Context c, String line) {
-        if (c == null || line == null || line.indexOf('\n') >= 0) return null;
+        if (c == null || line == null) return null;
+        if (line.isEmpty() || line.length() > MAX_LINE_LEN) return null;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (ch < 0x20 || ch > 0x7e) {
+                Log.w(TAG, "HostReq: rejected non-printable char");
+                return null;
+            }
+        }
         File dir = new File(c.getFilesDir(), "hostreq");
         if (!dir.isDirectory() && !dir.mkdirs()) {
             Log.w(TAG, "HostReq: cannot create " + dir);
@@ -34,8 +40,13 @@ final class HostReq {
         }
         byte[] rnd = new byte[16];
         RNG.nextBytes(rnd);
-        StringBuilder id = new StringBuilder(32);
-        for (byte b : rnd) id.append(String.format("%02x", b & 0xff));
+        char[] hexChars = new char[32];
+        for (int i = 0; i < 16; i++) {
+            int v = rnd[i] & 0xff;
+            hexChars[i * 2] = HEX[v >>> 4];
+            hexChars[i * 2 + 1] = HEX[v & 0x0f];
+        }
+        String id = new String(hexChars);
         File req = new File(dir, id + ".req");
         File tmp = new File(dir, id + ".tmp");
         FileOutputStream fos = null;
@@ -44,6 +55,8 @@ final class HostReq {
             fos = new FileOutputStream(tmp);
             fos.write((line + "\n").getBytes(StandardCharsets.UTF_8));
             fos.flush();
+            fos.close();
+            fos = null;
             ok = true;
         } catch (Throwable e) {
             Log.w(TAG, "HostReq: write failed: " + e);

@@ -15,6 +15,7 @@ import java.io.File;
  */
 final class MiniUninstall {
     private static final String FAIL_MSG = "VeraDroid 没有收到卸载请求：请重启 Kindle 后再试，或用电脑助手放卸载入口";
+    private static long lastSentAt = 0L;
 
     private MiniUninstall() {}
 
@@ -45,6 +46,9 @@ final class MiniUninstall {
                 .positive(purge ? "全部删除" : "卸载", new Runnable() {
                     @Override
                     public void run() {
+                        long now = System.currentTimeMillis();
+                        if (now - lastSentAt < 5000L) return;
+                        lastSentAt = now;
                         final File req = HostReq.send(a, purge ? "uninstall purge" : "uninstall");
                         if (req == null) {
                             InkUi.toast(a, FAIL_MSG, true);

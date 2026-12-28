@@ -392,17 +392,13 @@ aot_fetch_pkg() { # pkg
             _af_iulist="https://dl.wenjin.jp/static/aot-index.json https://veradroid.wenjin.jp/static/aot-index.json"
         fi
         for _af_iu in $_af_iulist; do
+            _af_ca=$(type vd_cacert_path >/dev/null 2>&1 && vd_cacert_path 2>/dev/null || true)
             _af_rc=0
             rm -f "$_af_idx_tmp" 2>/dev/null || true
-            curl -4 --http1.1 $_af_insec -fsSL --connect-timeout 10 --max-time 20 --retry 1 --retry-delay 2 "$_af_iu" -o "$_af_idx_tmp" 2>/dev/null || _af_rc=$?
+            curl -4 --http1.1 ${_af_ca:+--cacert "$_af_ca"} -fsSL --connect-timeout 10 --max-time 20 --retry 1 --retry-delay 2 "$_af_iu" -o "$_af_idx_tmp" 2>/dev/null || _af_rc=$?
             case "$_af_rc" in
                 35|51|58|60|77)
-                    if [ -z "$_af_insec" ]; then
-                        _af_insec="-k"
-                        _af_rc=0
-                        rm -f "$_af_idx_tmp" 2>/dev/null || true
-                        curl -4 --http1.1 -k -fsSL --connect-timeout 10 --max-time 20 --retry 1 --retry-delay 2 "$_af_iu" -o "$_af_idx_tmp" 2>/dev/null || _af_rc=$?
-                    fi ;;
+                    t "aot: TLS CA verification failed for index (rc=$_af_rc); refusing insecure fallback" ;;
             esac
             if [ "$_af_rc" = 0 ] && [ -s "$_af_idx_tmp" ]; then
                 _af_got_idx=1; break
@@ -489,16 +485,12 @@ aot_fetch_pkg() { # pkg
     for _af_try in $_af_u1 "$_af_url"; do
         [ -n "$_af_try" ] || continue
         rm -f "$_af_tgz" 2>/dev/null || true
+        _af_ca=$(type vd_cacert_path >/dev/null 2>&1 && vd_cacert_path 2>/dev/null || true)
         _af_rc=0
-        curl -4 --http1.1 $_af_insec -fsSL --connect-timeout 10 --max-time 180 --speed-time 20 --speed-limit 2048 --retry 2 --retry-delay 2 "$_af_try" -o "$_af_tgz" 2>/dev/null || _af_rc=$?
+        curl -4 --http1.1 ${_af_ca:+--cacert "$_af_ca"} -fsSL --connect-timeout 10 --max-time 180 --speed-time 20 --speed-limit 2048 --retry 2 --retry-delay 2 "$_af_try" -o "$_af_tgz" 2>/dev/null || _af_rc=$?
         case "$_af_rc" in
             35|51|58|60|77)
-                if [ -z "$_af_insec" ]; then
-                    _af_insec="-k"
-                    _af_rc=0
-                    rm -f "$_af_tgz" 2>/dev/null || true
-                    curl -4 --http1.1 -k -fsSL --connect-timeout 10 --max-time 180 --speed-time 20 --speed-limit 2048 --retry 2 --retry-delay 2 "$_af_try" -o "$_af_tgz" 2>/dev/null || _af_rc=$?
-                fi ;;
+                t "aot: TLS CA verification failed for $_af_try (rc=$_af_rc); refusing insecure fallback" ;;
         esac
         if [ "$_af_rc" = 0 ] && [ -s "$_af_tgz" ]; then
             _af_got_sha=$(sha256sum "$_af_tgz" 2>/dev/null | awk '{print tolower($1); exit}')
@@ -518,7 +510,13 @@ aot_fetch_pkg() { # pkg
     _af_ext="$SYS/data/.vd-aot.ext.$$"
     rm -rf "$_af_ext" 2>/dev/null || true
     mkdir -p "$_af_ext" 2>/dev/null || { rm -f "$_af_tgz"; return 1; }
-    if ! tar -xzf "$_af_tgz" -C "$_af_ext" 2>/dev/null; then
+    if type vd_safe_untar >/dev/null 2>&1; then
+        if ! vd_safe_untar strict "$_af_tgz" "$_af_ext" 2>/dev/null; then
+            rm -rf "$_af_ext" "$_af_tgz" 2>/dev/null || true
+            t "aot: vd_safe_untar strict rejected archive for $_af_pkg"
+            return 1
+        fi
+    elif ! tar -xzf "$_af_tgz" -C "$_af_ext" 2>/dev/null; then
         rm -rf "$_af_ext" "$_af_tgz" 2>/dev/null || true
         t "aot: extract failed for $_af_pkg"
         return 1

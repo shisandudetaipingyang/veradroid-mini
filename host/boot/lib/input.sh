@@ -149,14 +149,40 @@ input_touch_start() {
 }
 # 触摸屏的多点协议：B | A | none（读不到能力位时当 B，和以前一样走 veradroid-input）
 touch_mt_proto() {
-    caps=$(cat /sys/class/input/$(basename "$1")/device/capabilities/abs 2>/dev/null)
-    [ -n "$caps" ] || { echo B; return; }
-    set -- $caps; n=$#
-    # 32 位内核：每个字 32 位，最后一个字是 0..31。第 47、53 位都在倒数第二个字里（第 15、21 位）
-    [ $n -ge 2 ] || { echo none; return; }
-    eval "w=\${$((n - 1))}"
-    sl=$(( 0x$w & 0x8000 )); px=$(( 0x$w & 0x200000 ))
-    if [ $sl != 0 ]; then echo B; elif [ $px != 0 ]; then echo A; else echo none; fi
+    _fn_caps=$(cat /sys/class/input/$(basename "$1")/device/capabilities/abs 2>/dev/null)
+    [ -n "$_fn_caps" ] || { echo B; return; }
+    # Compatible with both 32-bit and 64-bit kernels (e.g. arm64 MT8173/MT8183 where each hex word is 64-bit):
+    # Check bit 47 (ABS_MT_SLOT) and bit 53 (ABS_MT_POSITION_X) via awk over concatenated little-endian words.
+    _fn_res=$(awk -v s="$_fn_caps" '
+        function hexval(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+        BEGIN {
+            n = split(s, w, /[[:space:]]+/)
+            if (n == 0) { print "none"; exit }
+            # Build bit presence for bit 47 and 53 from LSB word (w[n]) upward.
+            # Detect word width: 32-bit kernels use up to 8 hex chars per word; 64-bit kernels use >8 hex chars.
+            bits = 32
+            for (i = 1; i <= n; i++) if (length(w[i]) > 8) { bits = 64; break }
+            b47 = 0; b53 = 0
+            for (bit = 47; bit <= 53; bit += 6) {
+                wi = int(bit / bits)
+                off = bit % bits
+                idx = n - wi
+                if (idx >= 1) {
+                    hex = w[idx]
+                    hpos = length(hex) - int(off / 4)
+                    if (hpos >= 1) {
+                        hv = hexval(substr(hex, hpos, 1))
+                        mask = 1; for (k = 0; k < (off % 4); k++) mask *= 2
+                        if (int(hv / mask) % 2 == 1) {
+                            if (bit == 47) b47 = 1; else b53 = 1
+                        }
+                    }
+                }
+            }
+            if (b47) print "B"; else if (b53) print "A"; else print "none"
+        }
+    ')
+    echo "${_fn_res:-none}"
 }
 input_release() { bt_release; alive $W/input.pid && kill -USR1 "$(cat $W/input.pid)" 2>/dev/null; }
 input_grab()    { bt_grab; alive $W/input.pid && kill -USR2 "$(cat $W/input.pid)" 2>/dev/null; }

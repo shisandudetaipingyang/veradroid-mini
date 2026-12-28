@@ -34,6 +34,7 @@ if [ -f "$DST" ]; then
     trap 'remount_ro' EXIT
     remount_rw
     rm -f "$DST"
+    sync 2>/dev/null || true
     remount_ro
     trap - EXIT
 fi

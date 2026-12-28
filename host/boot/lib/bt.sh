@@ -76,15 +76,15 @@ bt_late_start() {
     alive $W/bt.pid && return 0
     bt_launch || return 1
     dev=$(cat /sys/class/input/$btn/dev 2>/dev/null)
-    p=$(cat $W/pid 2>/dev/null); R=/proc/$p/root
-    if [ -z "$p" ] || [ ! -f $R/system/build.prop ] || [ -z "$dev" ]; then
+    _fn_p=$(cat $W/pid 2>/dev/null); _fn_r=/proc/$_fn_p/root
+    if [ -z "$_fn_p" ] || [ ! -f "$_fn_r/system/build.prop" ] || [ -z "$dev" ]; then
         t "bt: android not running, bridge not started"; bt_stop; return 1
     fi
-    if [ "$(stat -c %d:%i $R/dev/input 2>/dev/null)" != "$(stat -c %d:%i /dev/input 2>/dev/null)" ]; then
+    if [ "$(stat -c %d:%i "$_fn_r/dev/input" 2>/dev/null)" != "$(stat -c %d:%i /dev/input 2>/dev/null)" ]; then
         n=
-        for e in event3 event10 event11 event12 event13 event14 event15; do [ -e $R/dev/input/$e ] || { n=$e; break; }; done
-        [ -n "$n" ] && mknod -m 666 $R/dev/input/$n c ${dev%%:*} ${dev##*:} 2>/dev/null || { t "bt: cannot publish $btn into android"; bt_stop; return 1; }
-        echo "$p $n" > $W/bt.node
+        for e in event3 event10 event11 event12 event13 event14 event15; do [ -e "$_fn_r/dev/input/$e" ] || { n=$e; break; }; done
+        [ -n "$n" ] && mknod -m 666 "$_fn_r/dev/input/$n" c ${dev%%:*} ${dev##*:} 2>/dev/null || { t "bt: cannot publish $btn into android"; bt_stop; return 1; }
+        echo "$_fn_p $n" > $W/bt.node
     fi
     # 现在是 Kindle 在前台（冻结着）：先放开，回到 Android 时 input_grab 再独占
     # （正在解冻时 $W/frozen 还在，但 input_grab 已经发过了：不放开）

@@ -41,6 +41,12 @@ public class CompileLockService extends Service {
     private Bar bar;
     private boolean added = false;
     private String lastKey = "";
+    private final Runnable clearRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (added) KfbBridge.sendCmd("clear");
+        }
+    };
 
     static boolean locked() {
         return LOCK_FILE.isFile();
@@ -86,6 +92,7 @@ public class CompileLockService extends Service {
     @Override
     public void onDestroy() {
         handler.removeCallbacks(tick);
+        handler.removeCallbacks(clearRunnable);
         removeView();
         super.onDestroy();
     }
@@ -150,6 +157,8 @@ public class CompileLockService extends Service {
         bg.setColor(Color.WHITE);
         bg.setStroke(dp(2), Color.BLACK);
         exit.setBackground(bg);
+        exit.setFocusable(false);
+        exit.setFocusableInTouchMode(false);
         exit.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -187,12 +196,8 @@ public class CompileLockService extends Service {
             added = true;
             // 盖上以后整屏刷一次：显示桥只刷 Android 画面里变了的地方，之前页面（安装提示的进度条等）的残影
             // 有时会留在锁屏上（PW3 模拟器 2026-12-10：副标题上压着一条黑色圆角条）
-            handler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    if (added) KfbBridge.sendCmd("clear");
-                }
-            }, 1500L);
+            handler.removeCallbacks(clearRunnable);
+            handler.postDelayed(clearRunnable, 1500L);
         } catch (Throwable ignored) {
             root = null;
             added = false;
@@ -298,6 +303,7 @@ public class CompileLockService extends Service {
         }
 
         void setPct(int p) {
+            if (p >= 0 && p > 100) p = 100;
             if (p == pct) return;
             pct = p;
             invalidate();

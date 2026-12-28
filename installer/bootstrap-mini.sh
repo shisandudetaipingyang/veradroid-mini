@@ -453,7 +453,7 @@ mini_curl_dl_single() {
         echo "[install] curl attempt $_att/$_max_att failed (rc=$_rc, tls='${_tls:-strict}', h1='${_h1:-default}')"
         case "$_rc" in
             2) [ -n "$_h1" ] && { _h1=""; continue; } ;; # old Kindle curl without --http1.1
-            35|51|58|60|77) [ -z "$_tls" ] && { _tls="-k"; continue; } ;;
+            35|51|58|60|77) echo "[install] TLS CA verification failed (rc=$_rc); refusing insecure fallback"; break ;;
             7|18|28|52|55|56) sleep 2; continue ;;
             33) rm -f "$_dst" 2>/dev/null || true; sleep 1; continue ;; # HTTP 416 range mismatch: restart clean
             22) [ -s "$_dst" ] && { rm -f "$_dst" 2>/dev/null || true; sleep 1; continue; } ;; # HTTP 416 under -f
@@ -473,8 +473,9 @@ mini_curl_dl() {
     case "$_segs" in ''|*[!0-9]*) _segs=1 ;; esac
     [ "$_segs" -gt 6 ] && _segs=6
     # Use multi-segment Range download for files >= 8 MB when Accept-Ranges: bytes is advertised
+    _bm_ca=""; [ -s "$VD/boot/cacert.pem" ] && _bm_ca="$VD/boot/cacert.pem"
     if [ "$_segs" -gt 1 ] && [ ! -s "$_dst" ]; then
-        _hdr=$(curl -4 -sI -L --connect-timeout 8 --max-time 12 "$_mu" 2>/dev/null || curl -4 -sI -L -k --connect-timeout 8 --max-time 12 "$_mu" 2>/dev/null || true)
+        _hdr=$(curl -4 ${_bm_ca:+--cacert "$_bm_ca"} -sI -L --connect-timeout 8 --max-time 12 "$_mu" 2>/dev/null || true)
         _cl=$(printf '%s\n' "$_hdr" | awk 'tolower($1)=="content-length:"{gsub(/\r/,"",$2); c=$2} END{print c}')
         _ar=$(printf '%s\n' "$_hdr" | awk 'tolower($1)=="accept-ranges:"{gsub(/\r/,"",$2); a=tolower($2)} END{print a}')
         case "$_cl" in ''|*[!0-9]*) _cl=0 ;; esac
@@ -504,7 +505,7 @@ mini_curl_dl() {
                             _src=$?
                             case "$_src" in
                                 2) [ -n "$_sh1" ] && { _sh1=""; continue; } ;;
-                                35|51|58|60|77) [ -z "$_stls" ] && { _stls="-k"; continue; } ;;
+                                35|51|58|60|77) break ;;
                             esac
                         fi
                         sleep 2
@@ -564,8 +565,8 @@ else
     _exp_sha=""
     _mj="$VD/tmp/bm-fam.json"
     rm -f "$_mj"
-    if curl -4 --http1.1 -fsSL --connect-timeout 10 --max-time 15 "$MINI_MANIFEST_URL" -o "$_mj" 2>/dev/null \
-       || curl -4 --http1.1 -fsSL -k --connect-timeout 10 --max-time 15 "$MINI_MANIFEST_URL" -o "$_mj" 2>/dev/null; then
+    _bm_ca=""; [ -s "$VD/boot/cacert.pem" ] && _bm_ca="$VD/boot/cacert.pem"
+    if curl -4 --http1.1 ${_bm_ca:+--cacert "$_bm_ca"} -fsSL --connect-timeout 10 --max-time 15 "$MINI_MANIFEST_URL" -o "$_mj" 2>/dev/null; then
         _fam_blk=$(sed -n "/\"$FAM\"/,/}/p" "$_mj" 2>/dev/null || true)
         _fu=$(printf '%s\n' "$_fam_blk" | sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
         _fs=$(printf '%s\n' "$_fam_blk" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
@@ -998,8 +999,18 @@ fi
 
 rm -rf "$SYS/rootfs.new"
 mkdir -p "$SYS/rootfs.new"
-$_nice tar -xOzf "$BUNDLE" "$ROOTFS_ENTRY" | $_nice tar -xzf - -C "$SYS/rootfs.new" \
-    || die "解压 rootfs 失败" "Failed to extract rootfs"
+_rf_tgz="$VD/tmp/rootfs-extract.$$.tar.gz"
+$_nice tar -xOzf "$BUNDLE" "$ROOTFS_ENTRY" > "$_rf_tgz" \
+    || { rm -f "$_rf_tgz"; die "读取 rootfs 失败" "Failed to read rootfs"; }
+if [ -f "$VD/boot/lib/netsec.sh" ]; then
+    . "$VD/boot/lib/netsec.sh"
+    vd_safe_untar rootfs "$_rf_tgz" "$SYS/rootfs.new" \
+        || { rm -f "$_rf_tgz"; die "rootfs 安全校验失败" "rootfs failed safety check"; }
+else
+    $_nice tar -xzf "$_rf_tgz" -C "$SYS/rootfs.new" \
+        || { rm -f "$_rf_tgz"; die "解压 rootfs 失败" "Failed to extract rootfs"; }
+fi
+rm -f "$_rf_tgz"
 mkdir -p "$SYS/rootfs.new/system"
 
 rm -rf "$SYS/rootfs.old"
@@ -1016,8 +1027,8 @@ mini_install_ministub() {
     mkdir -p "$VD/tmp" 2>/dev/null || true
     command -v curl >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1 || { echo "[install] MiniStub: no curl/sha256sum, skipped"; return 0; }
     _ms_lu=${MINI_LATEST_URL:-https://veradroid.wenjin.jp/static/mini-latest.json}
-    if ! { curl -4 --http1.1 -fsSL --connect-timeout 10 --max-time 20 "$_ms_lu" -o "$_ms_json" 2>/dev/null \
-           || curl -4 -fsSL -k --connect-timeout 10 --max-time 20 "$_ms_lu" -o "$_ms_json" 2>/dev/null; }; then
+    _bm_ca=""; [ -s "$VD/boot/cacert.pem" ] && _bm_ca="$VD/boot/cacert.pem"
+    if ! curl -4 --http1.1 ${_bm_ca:+--cacert "$_bm_ca"} -fsSL --connect-timeout 10 --max-time 20 "$_ms_lu" -o "$_ms_json" 2>/dev/null; then
         rm -f "$_ms_json"; echo "[install] MiniStub: mini-latest.json not reachable, keeping what is there"; return 0
     fi
     _ms_url=$(sed -n 's/.*"ministub_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_ms_json" | head -n 1)
@@ -1028,8 +1039,7 @@ mini_install_ministub() {
     if [ -f "$SYS/system.sqsh" ]; then _ms_dir="$SYS/apks"; else _ms_dir="$SYS/rootfs/system/priv-app/MiniStub"; fi
     mkdir -p "$_ms_dir" 2>/dev/null || true
     _ms_part="$_ms_dir/MiniStub.apk.part"; rm -f "$_ms_part"
-    if { curl -4 --http1.1 -fsSL --connect-timeout 10 --max-time 60 "$_ms_url" -o "$_ms_part" 2>/dev/null \
-         || curl -4 -fsSL -k --connect-timeout 10 --max-time 60 "$_ms_url" -o "$_ms_part" 2>/dev/null; } &&
+    if curl -4 --http1.1 ${_bm_ca:+--cacert "$_bm_ca"} -fsSL --connect-timeout 10 --max-time 60 "$_ms_url" -o "$_ms_part" 2>/dev/null &&
        [ "$(sha256sum "$_ms_part" 2>/dev/null | awk '{print $1}')" = "$_ms_sha" ]; then
         chmod 644 "$_ms_part" 2>/dev/null || true
         mv -f "$_ms_part" "$_ms_dir/MiniStub.apk" && chown 0:0 "$_ms_dir/MiniStub.apk" 2>/dev/null
@@ -1109,9 +1119,8 @@ if [ "$_pre_count" -eq 0 ] && [ "$_weread_installed" -eq 0 ]; then
     rm -f "$_mjson"
     _fetch_ok=0
     if command -v curl >/dev/null 2>&1; then
-        { curl -4 --http1.1 -fsSL --retry 2 --connect-timeout 10 --max-time 15 "$MINI_MANIFEST_URL" -o "$_mjson" 2>/dev/null \
-          || curl -4 --http1.1 -fsSL -k --connect-timeout 10 --max-time 15 "$MINI_MANIFEST_URL" -o "$_mjson" 2>/dev/null \
-          || curl -4 -fsSL -k --connect-timeout 10 --max-time 15 "$MINI_MANIFEST_URL" -o "$_mjson" 2>/dev/null; } && _fetch_ok=1 || true
+        _bm_ca=""; [ -s "$VD/boot/cacert.pem" ] && _bm_ca="$VD/boot/cacert.pem"
+        curl -4 --http1.1 ${_bm_ca:+--cacert "$_bm_ca"} -fsSL --retry 2 --connect-timeout 10 --max-time 15 "$MINI_MANIFEST_URL" -o "$_mjson" 2>/dev/null && _fetch_ok=1 || true
     elif command -v wget >/dev/null 2>&1; then
         wget -q -T 15 -O "$_mjson" "$MINI_MANIFEST_URL" 2>/dev/null && _fetch_ok=1 || true
     fi

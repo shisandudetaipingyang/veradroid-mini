@@ -1,39 +1,25 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * vdprefetch — Lightweight parallel page-cache preloader for VeraDroid Mini.
- * Sequentially prefetches hot Android framework + WeRead files into Linux
- * page cache using posix_fadvise(SEQUENTIAL|WILLNEED) and 256KB sequential
- * reads, turning thousands of slow 4KB random eMMC reads during cold boot
- * into fast sequential DMA transfers while respecting a strict RAM budget.
- *
- * Optional --mlock-mb <N> (for >= 900 MB Kindles): after prefetching, forks
- * a lightweight background holder that mmaps and mlocks the hottest ART /
- * framework shared libraries (prioritizing libart.so and boot-framework.oat)
- * up to N MB so they are never evicted under page-cache pressure. Safely
- * ignores ENOMEM/EPERM and releases all mappings cleanly on SIGTERM.
+ * vdprefetch — One-shot page-cache preloader for VeraDroid Mini (vmtouch-style).
+ * Uses mmap() + mincore() to detect non-resident pages and prefetches only
+ * missing contiguous ranges via safe pread() (zero SIGBUS risk if truncated,
+ * zero background mlock resident daemon), honoring a strict RAM budget.
  */
 #define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64
 #include <errno.h>
 #include <fcntl.h>
-#include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
-#define CHUNK_SIZE (256 * 1024)
-#define MAX_MLOCK_MAPS 64
-
-static volatile sig_atomic_t g_stop = 0;
-
-static void on_stop_signal(int sig) {
-    (void)sig;
-    g_stop = 1;
-}
+#define CHUNK_SIZE   (256UL * 1024UL)
+#define MINCORE_WIN  (8UL * 1024UL * 1024UL)
 
 static long mem_available_kb(void) {
     FILE *fp = fopen("/proc/meminfo", "r");
@@ -57,8 +43,25 @@ static long mem_available_kb(void) {
     return memfree + cached + buffers;
 }
 
-static size_t prefetch_file(const char *path, size_t remaining, char *buf) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+static size_t pread_range(int fd, uint64_t off, size_t len, char *buf) {
+    size_t done = 0;
+    while (done < len) {
+        size_t want = len - done;
+        if (want > CHUNK_SIZE) want = CHUNK_SIZE;
+        ssize_t n;
+        do {
+            n = pread(fd, buf, want, (off_t)(off + done));
+        } while (n < 0 && errno == EINTR);
+        if (n <= 0) break;
+        done += (size_t)n;
+    }
+    return done;
+}
+
+static size_t prefetch_file(const char *path, size_t remaining, long page_sz,
+                            char *buf, unsigned char *vec, size_t vec_cap,
+                            size_t *resident_out) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return 0;
 
     struct stat st;
@@ -67,158 +70,88 @@ static size_t prefetch_file(const char *path, size_t remaining, char *buf) {
         return 0;
     }
 
-    size_t target = (size_t)st.st_size;
-    if (target > remaining) target = remaining;
+    uint64_t fsz = (uint64_t)st.st_size;
+    size_t target = (fsz > (uint64_t)remaining) ? remaining : (size_t)fsz;
+    if (target == 0) {
+        close(fd);
+        return 0;
+    }
 
 #ifdef POSIX_FADV_SEQUENTIAL
-    posix_fadvise(fd, 0, (off_t)target, POSIX_FADV_SEQUENTIAL);
+    (void)posix_fadvise(fd, 0, (off_t)target, POSIX_FADV_SEQUENTIAL);
 #endif
 #ifdef POSIX_FADV_WILLNEED
-    posix_fadvise(fd, 0, (off_t)target, POSIX_FADV_WILLNEED);
+    (void)posix_fadvise(fd, 0, (off_t)target, POSIX_FADV_WILLNEED);
 #endif
 
-    size_t done = 0;
-    while (done < target) {
-        size_t want = target - done;
-        if (want > CHUNK_SIZE) want = CHUNK_SIZE;
-        ssize_t n = read(fd, buf, want);
-        if (n <= 0) break;
-        done += (size_t)n;
+    size_t ps = (page_sz > 0) ? (size_t)page_sz : 4096UL;
+    size_t read_total = 0;
+    size_t res_total = 0;
+    size_t win_max = vec_cap * ps;
+    if (win_max == 0) win_max = CHUNK_SIZE;
+
+    for (size_t off = 0; off < target; ) {
+        size_t win_len = target - off;
+        if (win_len > win_max) win_len = win_max;
+
+        void *addr = mmap(NULL, win_len, PROT_READ, MAP_SHARED, fd, (off_t)off);
+        if (addr == MAP_FAILED) {
+            size_t got = pread_range(fd, (uint64_t)off, win_len, buf);
+            read_total += got;
+            if (got < win_len) break;
+            off += win_len;
+            continue;
+        }
+
+        size_t npages = (win_len + ps - 1UL) / ps;
+        if (npages > vec_cap) npages = vec_cap;
+        if (mincore(addr, win_len, vec) != 0) {
+            munmap(addr, win_len);
+            size_t got = pread_range(fd, (uint64_t)off, win_len, buf);
+            read_total += got;
+            if (got < win_len) break;
+            off += win_len;
+            continue;
+        }
+        munmap(addr, win_len);
+
+        /* Fetch only contiguous runs of non-resident pages via safe pread(). */
+        size_t p = 0;
+        while (p < npages) {
+            if (vec[p] & 1U) {
+                size_t p_off = p * ps;
+                size_t p_len = (p_off + ps <= win_len) ? ps : (win_len - p_off);
+                res_total += p_len;
+                p++;
+                continue;
+            }
+            size_t start_p = p;
+            while (p < npages && !(vec[p] & 1U)) p++;
+            size_t run_off = start_p * ps;
+            size_t run_end = p * ps;
+            if (run_end > win_len) run_end = win_len;
+            if (run_end > run_off) {
+                size_t want = run_end - run_off;
+                size_t got = pread_range(fd, (uint64_t)(off + run_off), want, buf);
+                read_total += got;
+                if (got < want) {
+                    close(fd);
+                    if (resident_out) *resident_out += res_total;
+                    return read_total;
+                }
+            }
+        }
+        off += win_len;
     }
 
     close(fd);
-    return done;
-}
-
-static const char *base_name(const char *path) {
-    const char *slash = strrchr(path, '/');
-    return slash ? slash + 1 : path;
-}
-
-static int is_hot_mlock_lib(const char *path) {
-    const char *b = base_name(path);
-    return strcmp(b, "libart.so") == 0 || strcmp(b, "boot-framework.oat") == 0;
-}
-
-static void run_mlock_daemon(char **files, int nfiles, size_t mlock_bytes, const char *pidfile) {
-    pid_t pid = fork();
-    if (pid != 0) {
-        /* Parent returns immediately (or fork failed); never block boot */
-        return;
-    }
-
-    setsid();
-    int devnull = open("/dev/null", O_RDWR);
-    if (devnull >= 0) {
-        dup2(devnull, STDIN_FILENO);
-        dup2(devnull, STDOUT_FILENO);
-        dup2(devnull, STDERR_FILENO);
-        if (devnull > STDERR_FILENO) close(devnull);
-    }
-
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = on_stop_signal;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGTERM, &sa, NULL);
-    sigaction(SIGINT, &sa, NULL);
-    sigaction(SIGHUP, &sa, NULL);
-
-    struct rlimit rl;
-    rl.rlim_cur = RLIM_INFINITY;
-    rl.rlim_max = RLIM_INFINITY;
-    (void)setrlimit(RLIMIT_MEMLOCK, &rl);
-
-    int oom_fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
-    if (oom_fd >= 0) {
-        ssize_t wr = write(oom_fd, "300\n", 4);
-        (void)wr;
-        close(oom_fd);
-    }
-
-    void *maps[MAX_MLOCK_MAPS];
-    size_t lens[MAX_MLOCK_MAPS];
-    int nmaps = 0;
-    size_t locked = 0;
-    long page_sz = sysconf(_SC_PAGESIZE);
-    if (page_sz <= 0) page_sz = 4096;
-
-    /* Pass 0: prioritize libart.so & boot-framework.oat; Pass 1: remaining files */
-    int stop_locking = 0;
-    for (int pass = 0; pass < 2 && !stop_locking && locked < mlock_bytes && nmaps < MAX_MLOCK_MAPS; pass++) {
-        for (int idx = 0; idx < nfiles && !stop_locking && locked < mlock_bytes && nmaps < MAX_MLOCK_MAPS; idx++) {
-            int hot = is_hot_mlock_lib(files[idx]);
-            if ((pass == 0 && !hot) || (pass == 1 && hot)) continue;
-
-            int fd = open(files[idx], O_RDONLY | O_CLOEXEC);
-            if (fd < 0) continue;
-
-            struct stat st;
-            if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
-                close(fd);
-                continue;
-            }
-
-            size_t want = (size_t)st.st_size;
-            size_t rem = mlock_bytes - locked;
-            if (want > rem) {
-                want = rem & ~((size_t)page_sz - 1);
-            }
-            if (want == 0) {
-                close(fd);
-                continue;
-            }
-
-            void *addr = mmap(NULL, want, PROT_READ, MAP_SHARED, fd, 0);
-            close(fd);
-            if (addr == MAP_FAILED) continue;
-
-            if (mlock(addr, want) != 0) {
-                int err = errno;
-                munmap(addr, want);
-                if (err == ENOMEM || err == EPERM) {
-                    stop_locking = 1;
-                }
-                continue;
-            }
-
-            maps[nmaps] = addr;
-            lens[nmaps] = want;
-            nmaps++;
-            locked += want;
-        }
-    }
-
-    if (nmaps == 0) {
-        if (pidfile && pidfile[0]) unlink(pidfile);
-        _exit(0);
-    }
-
-    if (pidfile && pidfile[0]) {
-        FILE *pf = fopen(pidfile, "w");
-        if (pf) {
-            fprintf(pf, "%ld\n", (long)getpid());
-            fclose(pf);
-        }
-    }
-
-    while (!g_stop) {
-        pause();
-    }
-
-    for (int j = 0; j < nmaps; j++) {
-        munlock(maps[j], lens[j]);
-        munmap(maps[j], lens[j]);
-    }
-    if (pidfile && pidfile[0]) unlink(pidfile);
-    _exit(0);
+    if (resident_out) *resident_out += res_total;
+    return read_total;
 }
 
 int main(int argc, char **argv) {
     size_t budget_mb = 64;
     long min_avail_mb = 48;
-    size_t mlock_mb = 0;
-    const char *pidfile = NULL;
     int i = 1;
 
     while (i < argc && argv[i][0] == '-') {
@@ -229,10 +162,10 @@ int main(int argc, char **argv) {
             long v = strtol(argv[++i], NULL, 10);
             if (v >= 16 && v <= 512) min_avail_mb = v;
         } else if (strcmp(argv[i], "--mlock-mb") == 0 && i + 1 < argc) {
-            long v = strtol(argv[++i], NULL, 10);
-            if (v > 0 && v <= 64) mlock_mb = (size_t)v;
+            i++;
+            fprintf(stderr, "vdprefetch: --mlock-mb is deprecated and ignored (one-shot mode)\n");
         } else if (strcmp(argv[i], "--pidfile") == 0 && i + 1 < argc) {
-            pidfile = argv[++i];
+            i++;
         } else {
             break;
         }
@@ -241,39 +174,44 @@ int main(int argc, char **argv) {
 
     if (i >= argc) return 0;
 
-    int first_file = i;
-    int nfiles = argc - first_file;
+    long page_sz = sysconf(_SC_PAGESIZE);
+    if (page_sz <= 0) page_sz = 4096L;
+    size_t vec_cap = MINCORE_WIN / (size_t)page_sz;
+    if (vec_cap == 0) vec_cap = 256;
 
     char *buf = (char *)malloc(CHUNK_SIZE);
-    if (!buf) return 1;
+    unsigned char *vec = (unsigned char *)malloc(vec_cap);
+    if (!buf || !vec) {
+        free(buf);
+        free(vec);
+        return 1;
+    }
 
     size_t budget_bytes = budget_mb * 1024UL * 1024UL;
     size_t total_read = 0;
+    size_t total_res = 0;
     int files_ok = 0;
 
-    for (; i < argc && total_read < budget_bytes; i++) {
+    for (; i < argc && (total_read + total_res) < budget_bytes; i++) {
         long avail_kb = mem_available_kb();
-        if (avail_kb > 0 && avail_kb < min_avail_mb * 1024L) {
+        if (avail_kb >= 0 && avail_kb < min_avail_mb * 1024L) {
             break;
         }
-        size_t got = prefetch_file(argv[i], budget_bytes - total_read, buf);
-        if (got > 0) {
+        size_t res = 0;
+        size_t got = prefetch_file(argv[i], budget_bytes - (total_read + total_res),
+                                   page_sz, buf, vec, vec_cap, &res);
+        if (got > 0 || res > 0) {
             total_read += got;
+            total_res += res;
             files_ok++;
         }
     }
 
+    free(vec);
     free(buf);
-    printf("vdprefetch: %d files, %lu KB%s\n", files_ok, (unsigned long)(total_read / 1024UL),
-           mlock_mb > 0 ? " (mlock requested)" : "");
+    printf("vdprefetch: %d files, %lu KB read (%lu KB already resident)\n",
+           files_ok, (unsigned long)(total_read / 1024UL),
+           (unsigned long)(total_res / 1024UL));
     fflush(stdout);
-
-    if (mlock_mb > 0) {
-        long avail_kb = mem_available_kb();
-        if (avail_kb < 0 || avail_kb >= (min_avail_mb + (long)mlock_mb) * 1024L) {
-            run_mlock_daemon(&argv[first_file], nfiles, mlock_mb * 1024UL * 1024UL, pidfile);
-        }
-    }
-
     return 0;
 }

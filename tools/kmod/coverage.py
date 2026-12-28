@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # coverage.py: binder coverage table (markdown) for every legacy Kindle firmware scanned by fwkscan.py
-import os, glob, re, hashlib, collections
-B = "$WORK/binder-all"
+import os, sys, glob, re, hashlib, collections
+WORK = os.environ.get("WORK")
+if not WORK:
+    sys.exit("WORK environment variable is required")
+B = os.path.join(WORK, "binder-all")
 MODELS = [("kindle-paperwhite-2", "PW2（6 代）"), ("kindle-basic-2014", "KT2（入门款 7 代）"), ("kindle-voyage", "Voyage"),
           ("kindle-paperwhite-3", "PW3（7 代）"), ("kindle-basic-2016", "KT3（入门款 8 代）"), ("kindle-oasis-1", "Oasis 1"),
           ("kindle-oasis-2", "Oasis 2"), ("kindle-paperwhite-4", "PW4（10 代）"), ("kindle-kt4", "KT4（入门款 2019）"), ("kindle-oasis-3", "Oasis 3")]

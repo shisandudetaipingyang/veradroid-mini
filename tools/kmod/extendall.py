@@ -2,7 +2,10 @@
 # extendall.py <sets-dir>: for every 4.1.15 set in <sets-dir>/<set>/uname-v, append the uname -v of every scanned kernel whose
 # (config, all exported CRCs) equals that of a kernel the set already lists. Prints what it added.
 import os, sys, glob, hashlib, re, collections
-B = "$WORK/binder-all"; S = sys.argv[1]
+WORK = os.environ.get("WORK")
+if not WORK:
+    sys.exit("WORK environment variable is required")
+B = os.path.join(WORK, "binder-all"); S = sys.argv[1]
 key = {}
 for d in glob.glob(B + "/fwscan/kindle-*/*/"):
     if not os.path.exists(d + "crcs"): continue

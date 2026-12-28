@@ -99,7 +99,7 @@ public class InstallPromptActivity extends Activity {
         btnRetry.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                KfbBridge.sendCmd("rescan_apks");
+                HostReq.send(InstallPromptActivity.this, "rescan_apks");
                 mShowingInstalling = null;
                 if (mHeadingView != null) {
                     mHeadingView.setText("正在重新检测安装包...");
@@ -108,8 +108,7 @@ public class InstallPromptActivity extends Activity {
                     mBodyView.setText("已触发后台重新扫描 veradroid-mini/apks 与 veradroid-mini-apks，请稍候...");
                 }
                 mHandler.removeCallbacks(mPollRunnable);
-                mHandler.postDelayed(mPollRunnable, 1000L);
-                updateState();
+                mHandler.postDelayed(mPollRunnable, 1500L);
             }
         });
         btnRow.addView(btnRetry, retryLp);
@@ -165,6 +164,10 @@ public class InstallPromptActivity extends Activity {
     }
 
     private boolean tryLaunchTarget() {
+        if (CompileLockService.locked()) {
+            CompileLockService.start(this);
+            return false;
+        }
         try {
             Intent launch = getPackageManager().getLaunchIntentForPackage(mTargetPkg);
             if (launch != null) {

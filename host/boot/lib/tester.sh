@@ -187,8 +187,8 @@ test_watch() {
             fi
         else
             # 没有 Android：启动脚本还在（早期阶段）就等；没人管而 Kindle 界面停着超过 30 秒 → 回 Kindle
-            starting=; [ -d $W/starting ] && kill -0 "$(cat $W/starting/pid 2>/dev/null)" 2>/dev/null && starting=1
-            stopping=; kill -0 "$(cat /tmp/veradroid-mini-stop.pid 2>/dev/null)" 2>/dev/null && stopping=1
+            starting=; [ -d $W/starting ] && alive $W/starting/pid && starting=1
+            stopping=; alive /tmp/veradroid-mini-stop.pid && stopping=1
             if [ -n "$seen" ] && [ -z "$starting" ]; then
                 # 容器起来过、现在没了：正常退出（stop.sh 会写报告）或者崩了（stop.sh 也会被看门狗调）
                 [ -f $W/booted ] || { tset boot.result FAIL; [ -n "$(tget fail.reason)" ] || tset fail.reason "Android 没开完机就退出了（${el} 秒）"; test_snapshot exit; }

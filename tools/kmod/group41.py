@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # group41.py: every scanned 4.1.15 kernel -> (config md5, all-CRC hash) group, and which shipped set (uname-v) covers it
-import os, glob, hashlib, re, collections
-B = "$WORK/binder-all"
+import os, sys, glob, hashlib, re, collections
+WORK = os.environ.get("WORK")
+if not WORK:
+    sys.exit("WORK environment variable is required")
+B = os.path.join(WORK, "binder-all")
 sets = {}
 for f in glob.glob(B + "/veradroid-pw6/kmod/4.1.15-lab126/*/uname-v"):
     for l in open(f):

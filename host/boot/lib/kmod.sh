@@ -84,7 +84,7 @@ kmod_load() {
         if [ $m = zram ] && [ "${ZRAM_LZ4:-0}" = 1 ]; then
             case "$(uname -r)" in 3.*)
                 zx=$VD/boot/kmod/extra/$(uname -r); [ "$d" = "${d%/$(uname -r)}/$(uname -r)" ] || zx=$zx/${d##*/}
-                [ -f "$zx/zram.ko" ] && grep -q vd_lz4 "$zx/zram.ko" 2>/dev/null && { ko=$zx/zram.ko; a="$a vd_lz4=1"; } ;;
+                [ -f "$zx/zram.ko" ] && LC_ALL=C grep -aq vd_lz4 "$zx/zram.ko" 2>/dev/null && { ko=$zx/zram.ko; a="$a vd_lz4=1"; } ;;
             esac
         fi
         if insmod "$ko" $a 2>>$LOG; then t "kmod: loaded $m (${ko#$VD/}${a:+ $a})"; else t "kmod: insmod ${ko##*/} failed"; fi
@@ -92,7 +92,9 @@ kmod_load() {
     # 可选模块（只有 4.1 的套件有）：ZRAM_MB=0 时不加载
     kr=${d%%/$(uname -r)*}   # $VD/boot/kmod 或 $VD/kmod
     x=$VD/boot/kmod/extra/$(uname -r)/${d##*/}; [ -f "$x/zram.ko" ] || x=$VD/kmod/extra/$(uname -r)/${d##*/}   # 套件可能在 boot/kmod，它的 extra 还在离线包里
-    if [ "$d" != "$kr/$(uname -r)" ] && [ -f "$x/zram.ko" ] && [ "${ZRAM_MB:-0}" -gt 0 ] 2>/dev/null \
+    _km_zmb=${ZRAM_MB:-0}
+    [ "$_km_zmb" = auto ] && _km_zmb=1
+    if [ "$d" != "$kr/$(uname -r)" ] && [ -f "$x/zram.ko" ] && [ "$_km_zmb" -gt 0 ] 2>/dev/null \
        && ! grep -q '^zram ' /proc/modules && [ ! -e /sys/block/zram0 ]; then
         if insmod "$x/zram.ko" num_devices=1 2>>$LOG; then t "kmod: loaded zram (${x#$VD/})"; else t "kmod: insmod ${x#$VD/}/zram.ko failed"; fi
     fi

@@ -1,9 +1,12 @@
 [package]
 name = "vdd"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "VeraDroid Unified Host Daemon (Phase 2: zero-fork cmd FIFO + /proc watchdog + LMK + vdkeep + idle monitor)"
+description = "VeraDroid Unified Host Daemon (SSOT, bidirectional cmd.tok, streaming minisign verify, json-get, tz-lookup, earlyoom telemetry)"
 license = "GPL-3.0-or-later"
+
+[dependencies]
+minisign-verify = { path = "third_party/minisign-verify" }
 
 [profile.release]
 opt-level = "z"

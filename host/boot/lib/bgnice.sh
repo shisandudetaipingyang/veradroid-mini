@@ -30,6 +30,10 @@ bgnice_unlock() { rm -rf $W/bgnice.lock; }
 bgnice_tick() {
     _vmp=$(cat "$W/vdmemd.pid" 2>/dev/null)
     [ -n "$_vmp" ] && kill -0 "$_vmp" 2>/dev/null && return 0
+    _vdp=$(cat "$W/vdd.pid" 2>/dev/null)
+    [ -n "$_vdp" ] && kill -0 "$_vdp" 2>/dev/null && return 0
+    # Kernel with CONFIG_CGROUP_SCHED already isolates background CPU shares.
+    awk '$1 == "cpu" && $4 == 1 { found = 1 } END { exit !found }' /proc/cgroups 2>/dev/null && return 0
     mkdir -p $W 2>/dev/null
     bgnice_lock 0 || return 0     # 另一个正在做：这一轮交给它
     bgnice_run; br_rc=$?
@@ -51,15 +55,17 @@ bgnice_run() {
         [ -d /proc/$bp ] || { rm -f "$f"; continue; }
         badj=$(cat /proc/$bp/oom_score_adj 2>/dev/null)
         if [ "$bn" = 0 ] || [ -z "$badj" ] || [ "$badj" -lt "$ba" ] 2>/dev/null; then
-            while read -r bt bo; do [ "$bo" = - ] && continue; [ -d /proc/$bp/task/$bt ] && renice "$bo" -p "$bt" >/dev/null 2>&1; done < "$f" 2>/dev/null
-            # 降着的时候新开的线程继承了 BG_NICE，没有记录：仅在 bset != 10 时放回 0。
-            # Android 后台线程池显式设 THREAD_PRIORITY_BACKGROUND（nice 10）：若 bset == 10 则无法区分，不误提至 0。
+            while read -r bt bo; do
+                [ "$bo" = - ] && continue
+                [ -d /proc/$bp/task/$bt ] && { renice -n "$bo" -p "$bt" >/dev/null 2>&1 || renice "$bo" "$bt" >/dev/null 2>&1 || true; }
+            done < "$f" 2>/dev/null
             if [ "$bset" != 10 ]; then
                 for tt in /proc/$bp/task/[0-9]*; do
                     [ -f "$f" ] || break
                     bt=${tt##*/}; grep -q "^$bt " "$f" 2>/dev/null && continue
                     { read -r ts < $tt/stat; } 2>/dev/null || continue
-                    [ "$(echo "${ts##*) }" | awk '{print $17}')" = "$bset" ] && renice 0 -p "$bt" >/dev/null 2>&1
+                    set -- ${ts##*) }
+                    [ "${17:-}" = "$bset" ] && { renice -n 0 -p "$bt" >/dev/null 2>&1 || renice 0 "$bt" >/dev/null 2>&1 || true; }
                 done
             fi
             rm -f "$f"
@@ -94,10 +100,11 @@ bgnice_run() {
         for tt in $d/task/[0-9]*; do
             bt=${tt##*/}
             { read -r ts < $tt/stat; } 2>/dev/null || continue
-            bo=$(echo "${ts##*) }" | awk '{print $17}')    # nice（stat 的第 19 个字段）
+            set -- ${ts##*) }
+            bo=${17:-}
             case "$bo" in ''|*[!0-9-]*) continue ;; esac
-            [ "$bo" -ge "$bn" ] 2>/dev/null && { echo "$bt -" >> $W/bgnice/$bp.tmp; continue; }     # 本来就更低（后台线程 THREAD_PRIORITY_BACKGROUND = 10）：记下，放回时不动
-            renice "$bn" -p "$bt" >/dev/null 2>&1 && echo "$bt $bo" >> $W/bgnice/$bp.tmp
+            [ "$bo" -ge "$bn" ] 2>/dev/null && { echo "$bt -" >> $W/bgnice/$bp.tmp; continue; }
+            { renice -n "$bn" -p "$bt" >/dev/null 2>&1 || renice "$bn" "$bt" >/dev/null 2>&1; } && echo "$bt $bo" >> $W/bgnice/$bp.tmp
         done
         mv -f $W/bgnice/$bp.tmp $W/bgnice/$bp
     done

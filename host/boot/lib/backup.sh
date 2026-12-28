@@ -18,8 +18,8 @@
 # 绝不碰：用户改过名的（…-KEEP-… 等）、别的文件夹（vd18-keep/ 等）、veradroid/backup 以外的任何东西。
 # 不能删（显示“正在使用，暂不能删”）：正在安装 / 离线更新时全部；这次安装做的备份在第一次开机核对书库之前（state/docs-manifest 还在）。
 VB_TOP=${VD_TOP:-/mnt/base-us}
-VB_DIR=$VB_TOP/veradroid/backup
-VB_ST=$VB_TOP/veradroid/state
+VB_DIR=$VB_TOP/veradroid-mini/backup
+VB_ST=$VB_TOP/veradroid-mini/state
 VB_PROC=${VD_PROC:-/proc}
 VB_D8='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
 # BEGIN vd_backup_mode
@@ -34,7 +34,7 @@ vd_backup_mode() {
         vbm=$(printf '%s' "$vbm" | tr -d ' \t\r\n')
         vbm=${vbm:-full}
     fi
-    [ -n "$vbm" ] || vbm=$(head -c 16 "${VD_TOP:-/mnt/base-us}/veradroid/state/update-backup" 2>/dev/null || true)
+    [ -n "$vbm" ] || vbm=$(head -c 16 "${VD_TOP:-/mnt/base-us}/veradroid-mini/state/update-backup" 2>/dev/null || true)
     vbm=$(printf '%s' "$vbm" | tr -d ' \t\r\n')
     case "$vbm" in full|light|off) echo "$vbm" ;; *) echo full ;; esac
 }
@@ -78,7 +78,7 @@ vb_kind() {
 vb_path() {
     case "$2" in ''|*/*|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac
     vb_kind "$2" >/dev/null || return 1
-    [ -d "$VB_TOP/veradroid" ] && [ ! -L "$VB_TOP/veradroid" ] || return 1
+    [ -d "$VB_TOP/veradroid-mini" ] && [ ! -L "$VB_TOP/veradroid-mini" ] || return 1
     case "$1" in
         new)  [ -d "$VB_DIR" ] && [ ! -L "$VB_DIR" ] || return 1; vp_d=$VB_DIR; vp_p=$VB_DIR/$2 ;;
         root) vp_d=$VB_TOP; vp_p=$VB_TOP/veradroid-$2 ;;   # root-legacy: 根目录里老版本的备份

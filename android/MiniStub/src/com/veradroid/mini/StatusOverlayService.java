@@ -152,7 +152,11 @@ public class StatusOverlayService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        hiddenByPanel = ACTION_HIDE.equals(a);
+        if (ACTION_HIDE.equals(a)) {
+            hiddenByPanel = true;
+        } else if (ACTION_SHOW.equals(a)) {
+            hiddenByPanel = false;
+        }
         update();
         scheduleMinute();
         return START_STICKY;
@@ -229,10 +233,8 @@ public class StatusOverlayService extends Service {
         return true;
     }
 
-    private boolean singleAppOnTop() {
+    private boolean singleAppOnTop(String pkg) {
         try {
-            Map<String, String> s = KfbBridge.readSettings();
-            String pkg = KfbBridge.getSingleApp(s);
             ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
             List<ActivityManager.RunningTaskInfo> t = am.getRunningTasks(1);
             if (t == null || t.isEmpty()) return true;
@@ -245,12 +247,25 @@ public class StatusOverlayService extends Service {
 
     private void update() {
         if (!added || view == null) return;
-        if (!isOn()) {
+        Map<String, String> settings = KfbBridge.readSettings();
+        boolean on = "1".equals(settings.get("CLOCK_OVERLAY"))
+                || android.os.SystemClock.uptimeMillis() < forceUntil;
+        if (!on) {
             stopSelf();
             return;
         }
-        applyPos();
-        boolean show = !hiddenByPanel && singleAppOnTop();
+        String p = settings.get("CLOCK_POS");
+        if (!"tl".equals(p) && !"br".equals(p) && !"bl".equals(p)) p = "tr";
+        if (!p.equals(curPos) && wm != null) {
+            try {
+                WindowManager.LayoutParams lp = (WindowManager.LayoutParams) view.getLayoutParams();
+                lp.gravity = gravityFor(p);
+                wm.updateViewLayout(view, lp);
+                curPos = p;
+            } catch (Throwable ignored) {}
+        }
+        String pkg = KfbBridge.getSingleApp(settings);
+        boolean show = !hiddenByPanel && singleAppOnTop(pkg);
         int vis = show ? View.VISIBLE : View.GONE;
         if (show) {
             String text = buildText();

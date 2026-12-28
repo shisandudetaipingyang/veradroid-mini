@@ -15,13 +15,15 @@
 set -eu
 NAME=$1; FS=$2; SRC=$3
 HERE=$(cd "$(dirname "$0")" && pwd)
-W=${W:-$AOSP_WORK/kmod/gap41}; export W; umask 0
+W=${W:-$AOSP_WORK/kmod/gap41}; export W; umask 022
 KK=${KK:-$WORK/tools/kindle-gpl/legacy41}
 OUT=${OUT:-$WORK/binder-all/kmod-pkg/4.1.15-lab126}
 URL=${URL:-https://kindledownloads.s3.amazonaws.com}
 D=$KK/$NAME; P=$D/$(basename "$SRC")
 mkdir -p "$D"
-[ -s "$P" ] || curl -sS -fL -o "$P.part" "$URL/$SRC" && { [ -s "$P" ] || mv "$P.part" "$P"; }
+if [ ! -s "$P" ]; then
+    curl -sS -fL -o "$P.part" "$URL/$SRC" && mv "$P.part" "$P"
+fi
 (cd "$D" && sha256sum "$(basename "$P")" > SHA256SUMS)
 T=$W/amz/src-$NAME
 if [ ! -f "$T/Makefile" ]; then
@@ -30,7 +32,7 @@ if [ ! -f "$T/Makefile" ]; then
     tar xzf "$P" --no-same-owner -C "$D" "$LT"; [ "$LT" = gplrelease/linux-4.1.15.tar.gz ] || { mkdir -p "$D/gplrelease"; mv "$D/$LT" "$D/gplrelease/linux-4.1.15.tar.gz"; }
     (cd "$D" && sha256sum gplrelease/linux-4.1.15.tar.gz >> SHA256SUMS)
     mkdir -p "$T"; tar xzf "$D/gplrelease/linux-4.1.15.tar.gz" --no-same-owner -C "$T"
-    [ -f "$T/Makefile" ] || { sub=$(ls "$T"); [ $(echo "$sub" | wc -l) = 1 ] && [ -f "$T/$sub/Makefile" ] && { mv "$T/$sub"/* "$T/$sub"/.[!.]* "$T"/ 2>/dev/null; rmdir "$T/$sub"; }; }
+    [ -f "$T/Makefile" ] || { sub=$(ls "$T"); [ "$(echo "$sub" | wc -l)" = 1 ] && [ -f "$T/$sub/Makefile" ] && { mv "$T/$sub"/* "$T/$sub"/.[!.]* "$T"/ 2>/dev/null || true; rmdir "$T/$sub"; }; }
     chown -R 1000:1000 "$T"
 fi
 cp "$FS/config" "$W/$NAME.config"; zcat "$FS/kallsyms.gz" > "$W/$NAME.kallsyms"; cp "$FS/crcs" "$W/$NAME.crcs"

@@ -268,8 +268,13 @@ pack_family() { # fam
 
     normalize_perms "$_pkg"
 
-    # Write SHA256SUMS inside bundle
-    (cd "$_pkg" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | xargs -d '\n' sha256sum > SHA256SUMS)
+    # Write SHA256SUMS inside bundle (portable, no GNU xargs -d)
+    (
+        cd "$_pkg"
+        find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r _sf; do
+            [ -n "$_sf" ] && sha256sum "$_sf"
+        done > SHA256SUMS
+    )
     chmod 0644 "$_pkg/SHA256SUMS"
 
     _out="$OUT_DIR/veradroid-mini-${_fam}-${VER}.tar.gz"
@@ -279,7 +284,7 @@ pack_family() { # fam
         find veradroid-mini ! -path veradroid-mini/bin/fbink | LC_ALL=C sort
     ) > "$_work/tar.list"
 
-    nice -n 12 tar --owner=0 --group=0 --numeric-owner --no-recursion \
+    nice -n 12 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --no-recursion \
         -czf "$_out.partial" -C "$_work" -T "$_work/tar.list"
     verify_bundle "$_out.partial" "$_fam"
     mv -f "$_out.partial" "$_out"

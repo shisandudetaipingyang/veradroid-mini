@@ -40,8 +40,20 @@ releases, with their licences and corresponding source locations:
   Noto Sans CJK SC & Roboto Bold (rasterised badge/status glyphs in host EPD renderer)
       SIL OFL 1.1 / Apache-2.0   https://github.com/notofonts/noto-cjk
                                  https://github.com/googlefonts/roboto-2
-  Mozilla CA certificate bundle (supplemented into Android /system/etc/security/cacerts)
+  Mozilla CA certificate bundle (host/boot/cacert.pem and Android /system/etc/security/cacerts)
       MPL-2.0            https://curl.se/docs/caextract.html
+  SQLite 3.55.0 amalgamation (tools/minipanel/third_party/sqlite/)
+      Public Domain      https://www.sqlite.org/
+  B-Con/crypto-algorithms SHA-256 (tools/minipanel/third_party/crypto/)
+      Public Domain      https://github.com/B-Con/crypto-algorithms
+  nothings/stb stb_image.h & stb_image_write.h (tools/minipanel/third_party/stb/)
+      Public Domain / MIT https://github.com/nothings/stb
+  lz4 v1.12.0 (tools/kmod/zram-lz4/third_party/lz4/)
+      BSD-2-Clause       https://github.com/lz4/lz4
+  rust-minisign-verify v0.3.2 (tools/vdd/third_party/minisign-verify/)
+      MIT                https://github.com/jedisct1/rust-minisign-verify
+  vmtouch & earlyoom (algorithmic references only in vdprefetch.c and vdd/src/earlyoom.rs)
+      BSD-3-Clause / MIT https://github.com/hoytech/vmtouch ; https://github.com/rfjakob/earlyoom
   KUAL (Kindle Unified Application Launcher extension format & integration)
       MIT / MobileRead Community   https://www.mobileread.com/forums/showthread.php?t=203326
 

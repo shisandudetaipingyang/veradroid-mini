@@ -73,18 +73,34 @@ sha256_file() {
 
 BOOT_SHA=$(sha256_file "$BOOT_TGZ")
 APK_SHA=$(sha256_file "$OUT_DIR/MiniStub.apk")
+BOOT_SIZE=$(wc -c < "$BOOT_TGZ" | tr -d ' ')
+BOOT_VER=$(printf '%.8s' "$BOOT_SHA")
+APK_VER=$(printf '%.8s' "$APK_SHA")
 
-cat > "$OUT_DIR/mini-latest.json" <<EOF
-{
-  "version": "$VER",
-  "build": "$BUILD",
-  "boot_url": "${BASE_URL%/}/veradroid-mini-boot.tgz?v=${BOOT_SHA:0:8}",
-  "boot_sha256": "$BOOT_SHA",
-  "ministub_url": "${BASE_URL%/}/MiniStub.apk?v=${APK_SHA:0:8}",
-  "ministub_sha256": "$APK_SHA",
-  "notes": "$NOTES"
+if [ -n "${MINISIGN_KEY:-}" ] && command -v minisign >/dev/null 2>&1; then
+    minisign -S -s "$MINISIGN_KEY" -m "$BOOT_TGZ" -x "$BOOT_TGZ.minisig"
+    minisign -S -s "$MINISIGN_KEY" -m "$OUT_DIR/MiniStub.apk" -x "$OUT_DIR/MiniStub.apk.minisig"
+fi
+
+python3 - "$OUT_DIR/mini-latest.json" "$VER" "$BUILD" "${BASE_URL%/}/veradroid-mini-boot.tgz?v=$BOOT_VER" "$BOOT_SHA" "$BOOT_SIZE" "${BASE_URL%/}/MiniStub.apk?v=$APK_VER" "$APK_SHA" "$NOTES" <<'PY'
+import json, os, sys
+out_path, ver, build, boot_url, boot_sha, boot_size, apk_url, apk_sha, notes = sys.argv[1:10]
+data = {
+    "version": ver,
+    "build": build,
+    "boot_url": boot_url,
+    "boot_sha256": boot_sha,
+    "boot_size": int(boot_size),
+    "ministub_url": apk_url,
+    "ministub_sha256": apk_sha,
+    "notes": notes,
 }
-EOF
+tmp = out_path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+os.replace(tmp, out_path)
+PY
 chmod 0644 "$OUT_DIR/mini-latest.json"
 
 echo "[mk-mini-ota] built in $OUT_DIR:"

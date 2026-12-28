@@ -28,42 +28,9 @@
 #include <unistd.h>
 
 #include "fbink.h"
-
-/* icon: decode the cover and write a small grayscale PNG (Kindle library "live cover"). FBInk keeps its own
- * stb_image private (static), so this file carries its own static copy; stb is third-party code, its warnings
- * are not ours (-Werror). */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wpragmas"
-#pragma GCC diagnostic ignored "-Wunknown-pragmas"
-#pragma GCC diagnostic ignored "-Wsign-compare"
-#pragma GCC diagnostic ignored "-Wunused-parameter"
-#pragma GCC diagnostic ignored "-Wunused-function"
-#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
-#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
-#pragma GCC diagnostic ignored "-Wtype-limits"
-#pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
-#pragma GCC diagnostic ignored "-Wshift-negative-value"
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-#pragma GCC diagnostic ignored "-Wstrict-aliasing"
-#pragma GCC diagnostic ignored "-Wold-style-declaration"
-#pragma GCC diagnostic ignored "-Wclobbered"
-#define STB_IMAGE_IMPLEMENTATION
-#define STB_IMAGE_STATIC
-#define STBI_NO_HDR
-#define STBI_NO_LINEAR
-#define STBI_NO_PSD
-#define STBI_NO_PIC
-#define STBI_NO_PNM
-#define STBI_NO_TGA
-#define STBI_NO_FAILURE_STRINGS
-#define STBI_MAX_DIMENSIONS (1 << 13)
-#include "stb_image.h"
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#define STB_IMAGE_WRITE_STATIC
-#include "stb_image_write.h"
-#pragma GCC diagnostic pop
-/* gcc 5 reports unused static functions at the end of the file, after the pop: the unused stb writers. */
-#pragma GCC diagnostic ignored "-Wunused-function"
+#include "cover_sqlite.h"
+#include "stb_impl.h"
+#include "third_party/crypto/sha256.h"
 
 #define DEFAULT_BAR_HEIGHT   28
 #define DEFAULT_TIMEOUT_SEC  30
@@ -98,7 +65,10 @@ static int64_t monotonic_ms(void) {
 static bool read_small_file(const char *path, char *buf, size_t bufsz) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
-    ssize_t n = read(fd, buf, bufsz - 1);
+    ssize_t n;
+    do {
+        n = read(fd, buf, bufsz - 1);
+    } while (n < 0 && errno == EINTR);
     close(fd);
     if (n <= 0) return false;
     buf[n] = '\0';
@@ -342,8 +312,6 @@ static bool init_cjk_ot_font(void) {
         "/usr/java/lib/fonts/MYingHei_18030_C-Medium.ttf",
         "/mnt/base-us/system/veradroid-mini/rootfs/system/fonts/DroidSansFallback.ttf",
         "/mnt/base-us/system/veradroid-mini/rootfs/system/fonts/NotoSansCJK-Regular.ttc",
-        "/mnt/base-us/system/veradroid/rootfs/system/fonts/DroidSansFallback.ttf",
-        "/mnt/base-us/system/veradroid/rootfs/system/fonts/NotoSansCJK-Regular.ttc",
     };
     for (size_t i = 0; i < sizeof(font_paths) / sizeof(font_paths[0]); i++) {
         if (access(font_paths[i], R_OK) != 0) continue;
@@ -533,6 +501,7 @@ static bool wait_single_tap_fd(int tfd, int timeout_sec,
     }
 
     int cur_x = 0, cur_y = 0;
+    int cur_slot = 0;
     bool has_x = false, has_y = false;
     bool is_mt = false;
     bool down = false;
@@ -567,31 +536,44 @@ static bool wait_single_tap_fd(int tfd, int timeout_sec,
             if (errno == EAGAIN || errno == EINTR) continue;
             break;
         }
+        if (n == 0) {
+            break;
+        }
         size_t count = (size_t)n / sizeof(struct input_event);
         for (size_t i = 0; i < count; i++) {
             const struct input_event *e = &evs[i];
             if (e->type == EV_ABS) {
                 switch (e->code) {
-                case ABS_MT_POSITION_X:
-                    cur_x = e->value;
-                    has_x = true;
+                case ABS_MT_SLOT:
                     is_mt = true;
-                    mt_a_frame_contact = true;
+                    cur_slot = e->value;
+                    break;
+                case ABS_MT_POSITION_X:
+                    is_mt = true;
+                    if (cur_slot == 0) {
+                        cur_x = e->value;
+                        has_x = true;
+                        mt_a_frame_contact = true;
+                    }
                     break;
                 case ABS_MT_POSITION_Y:
-                    cur_y = e->value;
-                    has_y = true;
                     is_mt = true;
-                    mt_a_frame_contact = true;
+                    if (cur_slot == 0) {
+                        cur_y = e->value;
+                        has_y = true;
+                        mt_a_frame_contact = true;
+                    }
                     break;
                 case ABS_MT_TRACKING_ID:
                     is_mt = true;
-                    if (e->value >= 0) {
-                        down = true;
-                        was_down = true;
-                        deadline = monotonic_ms() + (int64_t)timeout_sec * 1000LL;
-                    } else {
-                        down = false;
+                    if (cur_slot == 0) {
+                        if (e->value >= 0) {
+                            down = true;
+                            was_down = true;
+                            deadline = monotonic_ms() + (int64_t)timeout_sec * 1000LL;
+                        } else {
+                            down = false;
+                        }
                     }
                     break;
                 case ABS_X:
@@ -763,6 +745,10 @@ static int cmd_panel(int argc, char **argv) {
     if (fbink_init(fbfd, &probe_cfg) < 0) {
         fprintf(stderr, "vdminipanel: fbink_init failed\n");
         fbink_close(fbfd);
+        if (tfd >= 0) {
+            if (grabbed) ioctl(tfd, EVIOCGRAB, (void *)0);
+            close(tfd);
+        }
         return 1;
     }
 
@@ -785,11 +771,15 @@ static int cmd_panel(int argc, char **argv) {
     if (fbink_init(fbfd, &cfg) < 0) {
         fprintf(stderr, "vdminipanel: fbink_init (panel font) failed\n");
         fbink_close(fbfd);
+        if (tfd >= 0) {
+            if (grabbed) ioctl(tfd, EVIOCGRAB, (void *)0);
+            close(tfd);
+        }
         return 1;
     }
     fbink_get_state(&cfg, &st);
 
-    /* Compute responsive centered panel geometry */
+    /* Compute responsive centered panel geometry (landscape-safe btn_h/panel_h clamp) */
     uint16_t panel_w = (uint16_t)((vw * 82U) / 100U);
     if (panel_w > 760) panel_w = 760;
     if (panel_w > vw - 20) panel_w = (uint16_t)(vw - 20);
@@ -807,8 +797,22 @@ static int cmd_panel(int argc, char **argv) {
     if (gap < 10) gap = 10;
 
     const unsigned rows = has_warm ? 6U : 5U;   /* + 反色 / 关闭（#184） */
-    uint16_t panel_h = (uint16_t)(hdr_h + pad + rows * btn_h + (rows - 1U) * gap + pad);
-    if (panel_h > vh - 20) panel_h = (uint16_t)(vh - 20);
+    uint16_t max_panel_h = (vh > 20U) ? (uint16_t)(vh - 20U) : vh;
+    uint32_t needed_h = (uint32_t)hdr_h + 2U * pad + rows * btn_h + (rows - 1U) * gap;
+    if (needed_h > max_panel_h) {
+        if (pad > 10) pad = 10;
+        if (gap > 6) gap = 6;
+        uint32_t overhead = (uint32_t)hdr_h + 2U * pad + (rows - 1U) * gap;
+        if (max_panel_h > overhead + rows * 32U) {
+            btn_h = (uint16_t)((max_panel_h - overhead) / rows);
+        } else {
+            hdr_h = (uint16_t)(st.font_h + 10U);
+            overhead = (uint32_t)hdr_h + 2U * pad + (rows - 1U) * gap;
+            btn_h = (max_panel_h > overhead) ? (uint16_t)((max_panel_h - overhead) / rows) : 32U;
+        }
+    }
+    uint16_t panel_h = (uint16_t)(hdr_h + 2U * pad + rows * btn_h + (rows - 1U) * gap);
+    if (panel_h > max_panel_h) panel_h = max_panel_h;
 
     uint16_t panel_x = (uint16_t)((vw - panel_w) / 2U);
     uint16_t panel_y = (uint16_t)((vh - panel_h) / 2U);
@@ -831,7 +835,7 @@ static int cmd_panel(int argc, char **argv) {
 
     char time_buf[16];
     char bat_buf[32];
-    char hdr_right[48];
+    char hdr_right[64];
     format_time_str(time_buf, sizeof(time_buf));
     format_battery_str(bat_buf, sizeof(bat_buf));
     snprintf(hdr_right, sizeof(hdr_right), "%s  %s", time_buf, bat_buf);
@@ -1009,7 +1013,7 @@ static int cmd_panel(int argc, char **argv) {
 
     fbink_close(fbfd);
 
-    if (selected_cmd != NULL && cmd_fifo != NULL && strcmp(selected_cmd, "close") != 0) {
+    if (selected_cmd != NULL && cmd_fifo != NULL) {
         write_cmd_fifo(cmd_fifo, selected_cmd);
     }
 
@@ -1017,97 +1021,7 @@ static int cmd_panel(int argc, char **argv) {
 }
 
 static bool probe_image_dims(const char *path, int *w_out, int *h_out) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-
-    uint8_t buf[8192];
-    ssize_t n = read(fd, buf, sizeof(buf));
-    if (n < 24) {
-        close(fd);
-        return false;
-    }
-
-    /* PNG: 8-byte signature + IHDR chunk */
-    static const uint8_t png_sig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-    if (memcmp(buf, png_sig, 8) == 0 && memcmp(buf + 12, "IHDR", 4) == 0) {
-        uint32_t w = ((uint32_t)buf[16] << 24) | ((uint32_t)buf[17] << 16) |
-                     ((uint32_t)buf[18] << 8) | (uint32_t)buf[19];
-        uint32_t h = ((uint32_t)buf[20] << 24) | ((uint32_t)buf[21] << 16) |
-                     ((uint32_t)buf[22] << 8) | (uint32_t)buf[23];
-        close(fd);
-        if (w > 0 && w <= 16384 && h > 0 && h <= 16384) {
-            *w_out = (int)w;
-            *h_out = (int)h;
-            return true;
-        }
-        return false;
-    }
-
-    /* JPEG: SOI (FF D8) followed by segments until SOF0..SOF15 */
-    if (buf[0] == 0xFF && buf[1] == 0xD8) {
-        off_t file_pos = 2;
-        size_t pos = 2;
-        size_t avail = (size_t)n;
-        int guard = 0;
-
-        while (guard++ < 128 && file_pos < 65536) {
-            if (pos + 9 > avail) {
-                if (lseek(fd, file_pos, SEEK_SET) < 0) break;
-                n = read(fd, buf, sizeof(buf));
-                if (n < 9) break;
-                pos = 0;
-                avail = (size_t)n;
-            }
-            if (buf[pos] != 0xFF) {
-                pos++;
-                file_pos++;
-                continue;
-            }
-            while (pos < avail && buf[pos] == 0xFF) {
-                pos++;
-                file_pos++;
-            }
-            if (pos >= avail) continue;
-            uint8_t marker = buf[pos++];
-            file_pos++;
-
-            if (marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) {
-                continue;
-            }
-            if (marker == 0xD9 || marker == 0xDA) {
-                break; /* EOI or SOS before SOF */
-            }
-            if (pos + 7 > avail) {
-                if (lseek(fd, file_pos, SEEK_SET) < 0) break;
-                n = read(fd, buf, sizeof(buf));
-                if (n < 7) break;
-                pos = 0;
-                avail = (size_t)n;
-            }
-            uint16_t seg_len = (uint16_t)(((uint16_t)buf[pos] << 8) | buf[pos + 1]);
-            if (seg_len < 2) break;
-
-            bool is_sof = (marker >= 0xC0 && marker <= 0xCF &&
-                           marker != 0xC4 && marker != 0xC8 && marker != 0xCC);
-            if (is_sof && seg_len >= 7) {
-                uint16_t h = (uint16_t)(((uint16_t)buf[pos + 3] << 8) | buf[pos + 4]);
-                uint16_t w = (uint16_t)(((uint16_t)buf[pos + 5] << 8) | buf[pos + 6]);
-                close(fd);
-                if (w > 0 && h > 0) {
-                    *w_out = (int)w;
-                    *h_out = (int)h;
-                    return true;
-                }
-                return false;
-            }
-
-            pos += seg_len;
-            file_pos += seg_len;
-        }
-    }
-
-    close(fd);
-    return false;
+    return vd_img_info(path, w_out, h_out);
 }
 
 static bool find_standby_in_root(const char *root, char *out_path, size_t out_sz) {
@@ -1134,16 +1048,6 @@ static bool find_standby_in_root(const char *root, char *out_path, size_t out_sz
     return false;
 }
 
-typedef struct {
-    char path[512];
-    time_t mtime;
-    off_t size;
-    bool found;
-    int scanned;
-    int imgs;
-    int webps;
-} CoverPick;
-
 static bool is_webp_header(const char *path) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
@@ -1153,83 +1057,17 @@ static bool is_webp_header(const char *path) {
     return (n == 12 && memcmp(h, "RIFF", 4) == 0 && memcmp(h + 8, "WEBP", 4) == 0);
 }
 
-/* Minimal pure-C SHA-256 (FIPS 180-4) for Glide DataCacheKey lookup: SHA-256(url) + ".0" */
+/* SHA-256 (FIPS 180-4) via vendored B-Con/crypto-algorithms (Public Domain). */
 static void sha256_hex(const uint8_t *msg, size_t len, char out_hex[65]) {
-    static const uint32_t k[64] = {
-        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
-    };
-    uint32_t h[8] = {
-        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
-    };
-    uint8_t blk[64];
-    size_t off = 0;
-    uint64_t bitlen = (uint64_t)len * 8ULL;
-    bool pad_started = false;
-    bool done = false;
-
-    while (!done) {
-        size_t take = 0;
-        if (off < len) {
-            take = len - off;
-            if (take > 64) take = 64;
-            memcpy(blk, msg + off, take);
-            off += take;
-        }
-        if (take < 64) {
-            memset(blk + take, 0, 64 - take);
-            if (!pad_started) {
-                blk[take] = 0x80;
-                pad_started = true;
-            }
-            if (take < 56) {
-                for (int i = 0; i < 8; i++) {
-                    blk[56 + i] = (uint8_t)(bitlen >> (56 - i * 8));
-                }
-                done = true;
-            }
-        }
-
-        uint32_t w[64];
-        for (int i = 0; i < 16; i++) {
-            w[i] = ((uint32_t)blk[i * 4] << 24) | ((uint32_t)blk[i * 4 + 1] << 16) |
-                   ((uint32_t)blk[i * 4 + 2] << 8) | (uint32_t)blk[i * 4 + 3];
-        }
-        for (int i = 16; i < 64; i++) {
-            uint32_t s0 = ((w[i - 15] >> 7) | (w[i - 15] << 25)) ^
-                          ((w[i - 15] >> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >> 3);
-            uint32_t s1 = ((w[i - 2] >> 17) | (w[i - 2] << 15)) ^
-                          ((w[i - 2] >> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
-        uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
-        for (int i = 0; i < 64; i++) {
-            uint32_t S1 = ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7));
-            uint32_t ch = (e & f) ^ ((~e) & g);
-            uint32_t temp1 = hh + S1 + ch + k[i] + w[i];
-            uint32_t S0 = ((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^ ((a >> 22) | (a << 10));
-            uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            uint32_t temp2 = S0 + maj;
-            hh = g; g = f; f = e; e = d + temp1;
-            d = c; c = b; b = a; a = temp1 + temp2;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-    }
-
+    SHA256_CTX ctx;
+    BYTE digest[SHA256_BLOCK_SIZE];
+    sha256_init(&ctx);
+    sha256_update(&ctx, msg, len);
+    sha256_final(&ctx, digest);
     static const char hex[] = "0123456789abcdef";
-    for (int i = 0; i < 8; i++) {
-        for (int j = 0; j < 8; j++) {
-            out_hex[i * 8 + j] = hex[(h[i] >> (28 - j * 4)) & 0xFu];
-        }
+    for (int i = 0; i < SHA256_BLOCK_SIZE; i++) {
+        out_hex[i * 2] = hex[(digest[i] >> 4) & 0xFU];
+        out_hex[i * 2 + 1] = hex[digest[i] & 0xFU];
     }
     out_hex[64] = '\0';
 }
@@ -1241,305 +1079,6 @@ static bool is_bookid_char(unsigned char c) {
 
 static bool is_url_char(unsigned char c) {
     return c >= 0x21 && c <= 0x7E && c != '"' && c != '\'' && c != '<' && c != '>' && c != '\\';
-}
-
-static bool is_plausible_bookid(const char *s, size_t n) {
-    if (n < 5 || n > 40) return false;
-    bool has_digit = false;
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (!is_bookid_char(c)) return false;
-        if (c >= '0' && c <= '9') has_digit = true;
-    }
-    return has_digit;
-}
-
-static uint16_t read_be16(const uint8_t *p) {
-    return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
-}
-
-static uint32_t read_be32(const uint8_t *p) {
-    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
-}
-
-static int sqlite_int_serial_size(uint8_t st) {
-    switch (st) {
-    case 0: case 8: case 9: return 0;
-    case 1: return 1;
-    case 2: return 2;
-    case 3: return 3;
-    case 4: return 4;
-    case 5: return 6;
-    case 6: return 8;
-    default: return -1;
-    }
-}
-
-/* Decode 1..9 byte SQLite big-endian varint; returns bytes consumed or 0 on error */
-static size_t decode_sqlite_varint(const uint8_t *p, size_t avail, uint64_t *val_out) {
-    uint64_t v = 0;
-    for (size_t i = 0; i < 9 && i < avail; i++) {
-        if (i == 8) {
-            v = (v << 8) | p[i];
-            *val_out = v;
-            return 9;
-        }
-        v = (v << 7) | (uint64_t)(p[i] & 0x7Fu);
-        if ((p[i] & 0x80u) == 0) {
-            *val_out = v;
-            return i + 1;
-        }
-    }
-    return 0;
-}
-
-/*
- * Walk ONLY the LIVE cells in a SQLite3 Table B-Tree Leaf Page (page type 0x0D)
- * via its cell pointer array, matching Setting(id INT, key TEXT, accountid INT, val TEXT).
- *
- * CRITICAL: WeRead updates Setting via `INSERT OR REPLACE`, which leaves the old
- * deleted cell intact as a freeblock at a higher byte offset on the page while placing
- * the new live cell at a lower byte offset. Walking only live cell pointers guarantees
- * dead freeblocks from previous books are NEVER read!
- *
- * Returns: 1 if non-empty bookId found, 0 if key found with empty/NULL val, -1 if not found.
- */
-static int extract_sqlite_setting_from_page(const uint8_t *page, size_t page_sz, bool is_page1,
-                                            const char *key, char *out_id, size_t out_sz) {
-    size_t hdr_off = is_page1 ? 100U : 0U;
-    if (hdr_off + 8U > page_sz) return -1;
-    if (page[hdr_off] != 0x0Du) return -1; /* Not a table B-tree leaf page */
-
-    uint16_t cell_count = read_be16(page + hdr_off + 3U);
-    if (cell_count == 0 || hdr_off + 8U + (size_t)cell_count * 2U > page_sz) return -1;
-
-    size_t klen = strlen(key);
-    if (klen == 0 || klen > 50) return -1;
-    uint8_t st_key_expected = (uint8_t)(2U * klen + 13U);
-    int status = -1;
-
-    for (uint16_t c = 0; c < cell_count; c++) {
-        size_t pos = (size_t)read_be16(page + hdr_off + 8U + (size_t)c * 2U);
-        if (pos < hdr_off + 8U + (size_t)cell_count * 2U || pos >= page_sz) continue;
-
-        uint64_t payload_len = 0, rowid = 0;
-        size_t n1 = decode_sqlite_varint(page + pos, page_sz - pos, &payload_len);
-        if (n1 == 0) continue;
-        pos += n1;
-        size_t n2 = decode_sqlite_varint(page + pos, page_sz - pos, &rowid);
-        if (n2 == 0) continue;
-        pos += n2;
-        (void)payload_len;
-        (void)rowid;
-
-        if (pos + 5U > page_sz) continue;
-        uint8_t rec_hdr_len = page[pos];
-        if (rec_hdr_len != 5 && rec_hdr_len != 6) continue;
-        if (pos + (size_t)rec_hdr_len > page_sz) continue;
-
-        int sz_id = sqlite_int_serial_size(page[pos + 1U]);
-        if (sz_id < 0) continue;
-        if (page[pos + 2U] != st_key_expected) continue;
-        int sz_acc = sqlite_int_serial_size(page[pos + 3U]);
-        if (sz_acc < 0) continue;
-
-        uint64_t st_val = 0;
-        size_t vbytes = decode_sqlite_varint(page + pos + 4U, (size_t)rec_hdr_len - 4U, &st_val);
-        if (vbytes != (size_t)rec_hdr_len - 4U) continue;
-
-        size_t key_off = pos + (size_t)rec_hdr_len + (size_t)sz_id;
-        if (key_off + klen + (size_t)sz_acc > page_sz) continue;
-        if (memcmp(page + key_off, key, klen) != 0) continue;
-
-        if (st_val == 0 || st_val == 13) {
-            out_id[0] = '\0';
-            status = 0;
-            continue;
-        }
-        if (st_val >= 15 && (st_val & 1ULL) == 1ULL) {
-            size_t val_len = (size_t)((st_val - 13ULL) / 2ULL);
-            size_t val_off = key_off + klen + (size_t)sz_acc;
-            if (val_len < out_sz && val_off + val_len <= page_sz &&
-                is_plausible_bookid((const char *)(page + val_off), val_len)) {
-                memcpy(out_id, page + val_off, val_len);
-                out_id[val_len] = '\0';
-                status = 1;
-            }
-        }
-    }
-    return status;
-}
-
-/* Scan a SQLite WAL file (validating generation salts) for Setting keys; takes LAST valid frame. */
-static bool extract_bookid_from_wal(const char *wal_path, char *out_id, size_t out_sz,
-                                    bool *cleared_reading_out) {
-    *cleared_reading_out = false;
-    int fd = open(wal_path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-
-    uint8_t hdr[32];
-    if (read(fd, hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr)) {
-        close(fd);
-        return false;
-    }
-    uint32_t magic = read_be32(hdr);
-    if (magic != 0x377f0682u && magic != 0x377f0683u) {
-        close(fd);
-        return false;
-    }
-    uint32_t page_sz = read_be32(hdr + 8);
-    if (page_sz < 512 || page_sz > 65536 || (page_sz & (page_sz - 1u)) != 0) {
-        close(fd);
-        return false;
-    }
-    uint32_t salt1 = read_be32(hdr + 16);
-    uint32_t salt2 = read_be32(hdr + 20);
-
-    uint8_t *frame = (uint8_t *)malloc(24U + (size_t)page_sz);
-    if (!frame) {
-        close(fd);
-        return false;
-    }
-
-    char reading_id[64];
-    char last_id[64];
-    reading_id[0] = '\0';
-    last_id[0] = '\0';
-    int reading_st = -1;
-    int last_st = -1;
-
-    const size_t frame_sz = 24U + (size_t)page_sz;
-    const size_t max_bytes = 16 * 1024 * 1024;
-    size_t scanned = 0;
-
-    while (scanned + frame_sz <= max_bytes) {
-        ssize_t n = read(fd, frame, frame_sz);
-        if (n != (ssize_t)frame_sz) break;
-        scanned += frame_sz;
-
-        /* Stop at first frame whose salt does not match the current WAL generation */
-        if (read_be32(frame + 8) != salt1 || read_be32(frame + 12) != salt2) {
-            break;
-        }
-
-        uint32_t pgno = read_be32(frame);
-        bool is_page1 = (pgno == 1u);
-
-        char tmp[64];
-        int rs = extract_sqlite_setting_from_page(frame + 24, page_sz, is_page1, "Reading_book_id", tmp, sizeof(tmp));
-        if (rs == 1) {
-            snprintf(reading_id, sizeof(reading_id), "%s", tmp);
-            reading_st = 1;
-        } else if (rs == 0) {
-            reading_id[0] = '\0';
-            reading_st = 0;
-        }
-
-        int ls = extract_sqlite_setting_from_page(frame + 24, page_sz, is_page1, "Last_Read_Book", tmp, sizeof(tmp));
-        if (ls == 1) {
-            snprintf(last_id, sizeof(last_id), "%s", tmp);
-            last_st = 1;
-        }
-    }
-
-    free(frame);
-    close(fd);
-
-    if (reading_st == 1 && reading_id[0]) {
-        snprintf(out_id, out_sz, "%s", reading_id);
-        return true;
-    }
-    if (reading_st == 0) {
-        *cleared_reading_out = true;
-    }
-    if (last_st == 1 && last_id[0]) {
-        snprintf(out_id, out_sz, "%s", last_id);
-        return true;
-    }
-    return false;
-}
-
-/* Scan a main SQLite WRReader DB file page-by-page (live B-tree leaf cells only) */
-static bool extract_bookid_from_sqlite_db(const char *db_path, bool skip_reading_key,
-                                          char *out_id, size_t out_sz) {
-    int fd = open(db_path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-
-    uint8_t hdr[100];
-    if (read(fd, hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr) ||
-        memcmp(hdr, "SQLite format 3\0", 16) != 0) {
-        close(fd);
-        return false;
-    }
-    uint32_t page_sz = (uint32_t)read_be16(hdr + 16);
-    if (page_sz == 1u) page_sz = 65536u;
-    if (page_sz < 512u || page_sz > 65536u || (page_sz & (page_sz - 1u)) != 0) {
-        close(fd);
-        return false;
-    }
-    if (lseek(fd, 0, SEEK_SET) < 0) {
-        close(fd);
-        return false;
-    }
-
-    uint8_t *page = (uint8_t *)malloc(page_sz);
-    if (!page) {
-        close(fd);
-        return false;
-    }
-
-    char reading_id[64];
-    char last_id[64];
-    reading_id[0] = '\0';
-    last_id[0] = '\0';
-
-    const size_t max_scan = 32 * 1024 * 1024;
-    size_t total = 0;
-    uint32_t pgno = 0;
-
-    while (total + page_sz <= max_scan) {
-        ssize_t n = read(fd, page, page_sz);
-        if (n != (ssize_t)page_sz) break;
-        total += page_sz;
-        pgno++;
-        bool is_page1 = (pgno == 1u);
-
-        char tmp[64];
-        if (!skip_reading_key) {
-            if (extract_sqlite_setting_from_page(page, page_sz, is_page1, "Reading_book_id", tmp, sizeof(tmp)) == 1) {
-                snprintf(reading_id, sizeof(reading_id), "%s", tmp);
-            }
-        }
-        if (extract_sqlite_setting_from_page(page, page_sz, is_page1, "Last_Read_Book", tmp, sizeof(tmp)) == 1) {
-            snprintf(last_id, sizeof(last_id), "%s", tmp);
-        }
-    }
-
-    free(page);
-    close(fd);
-
-    if (!skip_reading_key && reading_id[0]) {
-        snprintf(out_id, out_sz, "%s", reading_id);
-        return true;
-    }
-    if (last_id[0]) {
-        snprintf(out_id, out_sz, "%s", last_id);
-        return true;
-    }
-    return false;
-}
-
-static bool extract_bookid_from_wrreader(const char *db_path, char *out_id, size_t out_sz) {
-    char wal_path[528];
-    int wl = snprintf(wal_path, sizeof(wal_path), "%s-wal", db_path);
-    bool cleared_reading = false;
-    if (wl > 0 && (size_t)wl < sizeof(wal_path)) {
-        if (extract_bookid_from_wal(wal_path, out_id, out_sz, &cleared_reading)) {
-            return true;
-        }
-    }
-    return extract_bookid_from_sqlite_db(db_path, cleared_reading, out_id, out_sz);
 }
 
 static bool extract_bookid_from_file(const char *path, char *out_id, size_t out_sz) {
@@ -1556,7 +1095,10 @@ static bool extract_bookid_from_file(const char *path, char *out_id, size_t out_
     if (fd < 0) return false;
 
     uint8_t buf[65536];
-    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    ssize_t n;
+    do {
+        n = read(fd, buf, sizeof(buf) - 1);
+    } while (n < 0 && errno == EINTR);
     close(fd);
     if (n <= 0) return false;
     buf[n] = '\0';
@@ -1566,16 +1108,14 @@ static bool extract_bookid_from_file(const char *path, char *out_id, size_t out_
         size_t klen = strlen(key);
         for (size_t i = 0; i + klen + 6 < (size_t)n; i++) {
             if (memcmp(buf + i, key, klen) != 0) continue;
-            /* Advance past XML/MMKV delimiters (", >, =, :, length varint, etc.) up to 24 bytes */
             size_t j = i + klen;
             size_t limit = j + 24;
             if (limit > (size_t)n) limit = (size_t)n;
             while (j < limit && !is_bookid_char(buf[j])) j++;
-            /* In XML (<string name="currentReadingBookId">3300012345</string>), skip "> */
             size_t start = j;
             while (j < (size_t)n && is_bookid_char(buf[j])) j++;
             size_t idlen = j - start;
-            if (is_plausible_bookid((const char *)(buf + start), idlen) && idlen < out_sz) {
+            if (vd_is_plausible_bookid((const char *)(buf + start), idlen) && idlen < out_sz) {
                 memcpy(out_id, buf + start, idlen);
                 out_id[idlen] = '\0';
                 return true;
@@ -1628,7 +1168,7 @@ static bool find_current_bookid_in_root(const char *root, char *out_id, size_t o
         }
         closedir(dir);
     }
-    if (best_db[0] && extract_bookid_from_wrreader(best_db, out_id, out_sz)) {
+    if (best_db[0] && vd_cover_sqlite_read_bookid(best_db, out_id, out_sz)) {
         return true;
     }
 
@@ -1785,25 +1325,14 @@ static size_t extract_url_at(const uint8_t *buf, size_t j, size_t limit, char *u
     return ulen;
 }
 
-/* A book cover, not an avatar / banner / other picture the same rows may carry
- * (avatars: wx.qlogo.cn, res.weread.qq.com/wravatar). Covers: .../cover/..., wrepub (uploaded books). */
-static bool is_cover_url(const char *url) {
-    return strstr(url, "cover") != NULL || strstr(url, "wrepub") != NULL;
-}
-
 static bool try_url_str(const char *url, size_t ulen, const char *root, const char *fallback_root,
                         char *out_path, size_t out_sz) {
-    /*
-     * SQLite TEXT columns are NOT NUL-terminated: `cover` is immediately followed by `intro`
-     * or the next B-tree cell's length varint (which may be printable ASCII!).
-     * Trim right after standard image extensions (.jpg/.jpeg/.png/.webp) first.
-     */
     static const char *const exts[] = { ".jpg", ".jpeg", ".png", ".webp", ".JPG", ".JPEG", ".PNG" };
     for (size_t ei = 0; ei < sizeof(exts) / sizeof(exts[0]); ei++) {
         const char *ep = strstr(url, exts[ei]);
         if (ep != NULL) {
             size_t elen = (size_t)(ep - url) + strlen(exts[ei]);
-            if (elen < ulen) {
+            if (elen < ulen && elen < 512) {
                 char trimmed[512];
                 memcpy(trimmed, url, elen);
                 trimmed[elen] = '\0';
@@ -1816,170 +1345,78 @@ static bool try_url_str(const char *url, size_t ulen, const char *root, const ch
     return try_cover_url_variants(url, root, fallback_root, out_path, out_sz);
 }
 
-/*
- * #117 (Kindle 2024 basic: "the cover screensaver is not the book I am reading"). The old matcher took the
- * first cached picture whose URL contained "cover" / "weread" / "myqcloud" / "qqreader" within 1 KB after
- * ANY occurrence of the bookId bytes, and 256 bytes before it:
- *   - a short numeric id (465030) also matches inside longer numbers, URLs and other ids;
- *   - when this book's own cover was not in the Glide cache, the forward scan ran on into the NEXT row and
- *     took that book's cover (the backward scan took the previous row's);
- *   - avatars and other WeRead pictures counted as covers.
- * Field logs show the same picture for two different books on two devices (3b7b3cf2... for 40055543 and
- * CB_FpgDR2...), and two pictures alternating for one book.
- * Now a match has a score and the best one wins:
- *   3  the cover URL itself contains the bookId (cdn.weread.qq.com/.../YueWen_465030/s_YueWen_465030.jpg,
- *      wrepub/CB_xxx): certain;
- *   2  the FIRST URL after a clean occurrence of the bookId (see bookid_occurrence) is a cover and is cached
- *      (the Book row is bookId, author, title, cover: the first URL after the id is this row's cover). Only
- *      that first URL: if it is not a cached cover, nothing from this occurrence (never the next row's).
- * The backward scan is kept only for non-SQLite files (MMKV / XML prefs), where rows have no such order.
- * No match = no WeRead cover (the caller shows the normal screensaver): better than another book's cover.
- */
+typedef struct {
+    const char *root;
+    const char *fallback_root;
+} CoverUrlCtx;
+
+static bool try_url_cb(const char *url, size_t ulen, void *ctx, char *out_path, size_t out_sz) {
+    const CoverUrlCtx *c = (const CoverUrlCtx *)ctx;
+    return try_url_str(url, ulen, c->root, c->fallback_root, out_path, out_sz);
+}
+
 static int g_cover_score = 0;
 
-/* Where a numeric bookId occurrence sits: 0 = inside a longer number (a digit follows: never this book),
- * 1 = a digit right before it (a longer number, or just the low byte of the row's binary INTEGER id column:
- * only a URL that itself carries the id counts), 2 = clean. The bytes around a TEXT column in a SQLite record
- * are other columns, so letters next to it mean nothing (author "Dee..." right after a CB_ id).
- * CB_xxx ids (28 characters) do not occur by accident: always 2. */
-static int bookid_occurrence(const uint8_t *buf, size_t i, size_t blen, size_t avail, bool numeric_id) {
-    if (!numeric_id) return 2;
-    if (i + blen < avail && buf[i + blen] >= '0' && buf[i + blen] <= '9') return 0;
-    if (i > 0 && buf[i - 1] >= '0' && buf[i - 1] <= '9') return 1;
-    return 2;
-}
-/* The id inside a URL (.../YueWen_465030/s_YueWen_465030.jpg): not a row's bookId column. Taking the "first URL
- * after it" from there would skip this row's own (uncached) cover and land on the next row's. */
-static bool inside_url(const uint8_t *buf, size_t i) {
-    size_t lo = i > 512 ? i - 512 : 0;
-    for (size_t k = i; k > lo; k--) {
-        if (!is_url_char(buf[k - 1])) return false;
-        if (buf[k - 1] == 'h' && k - 1 + 7 <= i && (memcmp(buf + k - 1, "http://", 7) == 0 || memcmp(buf + k - 1, "https:/", 7) == 0)) return true;
-    }
-    return false;
-}
-/* The cover URL carries this bookId as a whole token (.../YueWen_465030/s_YueWen_465030.jpg, wrepub/CB_xxx...):
- * not 3465030, not 4650301. */
-static bool url_has_bookid(const char *url, const char *book_id, bool numeric_id) {
-    size_t blen = strlen(book_id);
-    for (const char *p = strstr(url, book_id); p; p = strstr(p + 1, book_id)) {
-        unsigned char b = p > url ? (unsigned char)p[-1] : '/';
-        unsigned char a = (unsigned char)p[blen];
-        if (numeric_id) {
-            if ((b >= '0' && b <= '9') || (a >= '0' && a <= '9')) continue;
-        } else {
-            if (is_bookid_char(b) && b != '_' && b != '-') continue;
-            if (is_bookid_char(a) && a != '_' && a != '-') continue;
-        }
-        return true;
-    }
-    return false;
-}
-
-/* #247 (KT6 Mini 0.4.70, "the cover screensaver is the wrong book again"): one CB_ book drew two different
- * pictures on different days, both match=2. The id also sits in rows that have no cover column (reading progress,
- * shelf order ...); the "first URL after the id" was then the cover in the NEXT row, i.e. another book's, and which
- * file / occurrence got scanned first decided the picture. A row's own cover comes before the next row's bookId:
- * when another bookId (CB_ + 20 id characters, or a standalone run of 6+ ASCII digits; SQLite stores integers in
- * binary, so a digit run in a record is a TEXT column such as another bookId) lies between this id and the URL,
- * the URL belongs to that other row and is not taken. */
-static bool other_bookid_between(const uint8_t *buf, size_t from, size_t to, const char *book_id) {
-    size_t blen = strlen(book_id);
-    for (size_t k = from; k < to; k++) {
-        if (k + 3 <= to && buf[k] == 'C' && buf[k + 1] == 'B' && buf[k + 2] == '_') {
-            size_t e = k + 3;
-            while (e < to && is_bookid_char(buf[e])) e++;
-            if (e - k >= 20 && !(e - k == blen && memcmp(buf + k, book_id, blen) == 0)) return true;
-            k = e;
-            continue;
-        }
-        if (buf[k] >= '0' && buf[k] <= '9' && (k == from || buf[k - 1] < '0' || buf[k - 1] > '9')) {
-            size_t e = k;
-            while (e < to && buf[e] >= '0' && buf[e] <= '9') e++;
-            if (e - k >= 6 && !(e - k == blen && memcmp(buf + k, book_id, blen) == 0)) return true;
-            k = e;
-        }
-    }
-    return false;
-}
-
-/* Scan one WeRead DB / WAL / MMKV / prefs file. Returns the best score found (0, 2, 3); out_path gets that cover. */
-static int find_cover_for_bookid_in_file(const char *path, const char *book_id,
-                                         const char *root, const char *fallback_root,
-                                         char *out_path, size_t out_sz) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+/* Non-SQLite fallback scanner for MMKV / XML shared_prefs only (all WRReader DBs use SQLite 3.55.0). */
+static int find_cover_in_text_file(const char *path, const char *book_id,
+                                   const char *root, const char *fallback_root,
+                                   char *out_path, size_t out_sz) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return 0;
 
-    size_t blen = strlen(book_id);
-    bool numeric_id = true;
-    for (size_t k = 0; k < blen; k++) if (book_id[k] < '0' || book_id[k] > '9') { numeric_id = false; break; }
     uint8_t *buf = (uint8_t *)malloc(65536 + 1536);
     if (!buf) {
         close(fd);
         return 0;
     }
 
+    size_t blen = strlen(book_id);
+    bool numeric_id = true;
+    for (size_t k = 0; k < blen; k++) {
+        if (book_id[k] < '0' || book_id[k] > '9') { numeric_id = false; break; }
+    }
+
     int best = 0;
     size_t carry = 0;
     size_t total = 0;
     bool first_chunk = true;
-    bool sqlite_like = false;
-    const size_t max_scan = 32 * 1024 * 1024;
+    const size_t max_scan = 2 * 1024 * 1024;
 
     while (best < 3 && total < max_scan) {
-        ssize_t n = read(fd, buf + carry, 65536);
+        ssize_t n;
+        do {
+            n = read(fd, buf + carry, 65536);
+        } while (n < 0 && errno == EINTR);
         if (n <= 0) break;
         size_t avail = carry + (size_t)n;
         total += (size_t)n;
         if (first_chunk) {
             first_chunk = false;
-            /* SQLite DB ("SQLite format 3") or WAL (magic 0x377f0682 / 0x377f0683) */
+            /* Never raw-scan SQLite DB or WAL files; those go through SQLite 3.55.0. */
             if ((avail >= 16 && memcmp(buf, "SQLite format 3", 15) == 0) ||
-                (avail >= 4 && buf[0] == 0x37 && buf[1] == 0x7f && buf[2] == 0x06 && (buf[3] == 0x82 || buf[3] == 0x83))) {
-                sqlite_like = true;
+                (avail >= 4 && buf[0] == 0x37 && buf[1] == 0x7f && buf[2] == 0x06 &&
+                 (buf[3] == 0x82 || buf[3] == 0x83))) {
+                break;
             }
         }
-
-        /* occurrences that end in the last 1536 bytes are handled in the next chunk (carried over) */
         size_t scan_end = (n == 65536 && avail > 1536) ? avail - 1536 : avail;
         for (size_t i = 0; i + blen <= scan_end && best < 3; i++) {
             if (buf[i] != (uint8_t)book_id[0] || memcmp(buf + i, book_id, blen) != 0) continue;
-            int occ = bookid_occurrence(buf, i, blen, avail, numeric_id);
-            if (occ == 0 || inside_url(buf, i)) continue;
             char url[512];
             char hit[512];
-            size_t fwd_hi = (i + blen + 1024 < avail) ? (i + blen + 1024) : avail;
+            size_t fwd_hi = (i + blen + 512 < avail) ? (i + blen + 512) : avail;
             for (size_t j = i + blen; j + 16 < fwd_hi; j++) {
                 size_t ul = extract_url_at(buf, j, fwd_hi, url, sizeof(url));
                 if (ul == 0) continue;
-                /* the first URL after the id belongs to this row: try it, then stop either way.
-                 * Unless another bookId comes first: then this row had no cover and the URL is the next row's (#247). */
-                if (is_cover_url(url) && (url_has_bookid(url, book_id, numeric_id) || !other_bookid_between(buf, i + blen, j, book_id))) {
-                    int sc = url_has_bookid(url, book_id, numeric_id) ? 3 : (occ == 2 ? 2 : 0);
-                    if (sc > best && try_url_str(url, ul, root, fallback_root, hit, sizeof(hit))) {
-                        best = sc;
-                        snprintf(out_path, out_sz, "%s", hit);
-                    }
-                }
-                break;
-            }
-            if (best >= 3 || sqlite_like) continue;
-            /* MMKV / JSON / XML: the URL may come before the id; closest first */
-            size_t bwd_lo = (i > 256) ? (i - 256) : 0;
-            for (size_t j = i; j > bwd_lo; j--) {
-                size_t ul = extract_url_at(buf, j - 1, i, url, sizeof(url));
-                if (ul == 0) continue;
-                if (is_cover_url(url) && (url_has_bookid(url, book_id, numeric_id) || !other_bookid_between(buf, j - 1 + ul, i, book_id))) {
-                    int sc = url_has_bookid(url, book_id, numeric_id) ? 3 : (occ == 2 ? 2 : 0);
-                    if (sc > best && try_url_str(url, ul, root, fallback_root, hit, sizeof(hit))) {
-                        best = sc;
+                if (vd_is_cover_url(url) && vd_url_has_bookid(url, book_id, numeric_id)) {
+                    if (try_url_str(url, ul, root, fallback_root, hit, sizeof(hit))) {
+                        best = 3;
                         snprintf(out_path, out_sz, "%s", hit);
                     }
                 }
                 break;
             }
         }
-
         carry = (avail > 1536) ? 1536 : avail;
         if (n < 65536) break;
         memmove(buf, buf + avail - carry, carry);
@@ -1990,8 +1427,6 @@ static int find_cover_for_bookid_in_file(const char *path, const char *book_id,
     return best;
 }
 
-/* Keep the better of two matches: a certain one (3) anywhere beats a row match (2); among row matches the
- * first file in search order wins (the per-account WRReader DB before the flat dirs). */
 static bool cover_consider(int sc, const char *cand, char *out_path, size_t out_sz) {
     if (sc > g_cover_score) {
         g_cover_score = sc;
@@ -2006,8 +1441,9 @@ static bool find_cover_for_bookid(const char *book_id, const char *root, const c
     const char *roots[2] = { root, (fallback_root && root && strcmp(fallback_root, root) != 0) ? fallback_root : NULL };
     g_cover_score = 0;
     char cand[512];
+    CoverUrlCtx uctx = { root, fallback_root };
 
-    /* Primary: per-account WRReader DB (+ WRReader-wal) in databases/<userVid>/ */
+    /* Primary: per-account WRReader DB via SQLite 3.55.0 (replays -wal cleanly on private copy) */
     static const char *const db_roots[] = {
         "data/data/com.tencent.weread.eink/databases",
         "data/user/0/com.tencent.weread.eink/databases",
@@ -2025,59 +1461,49 @@ static bool find_cover_for_bookid(const char *book_id, const char *root, const c
             struct dirent *de;
             while ((de = readdir(dir)) != NULL) {
                 if (de->d_name[0] == '.') continue;
-                /* the WAL first: it holds the newest copy of a row that changed since the last checkpoint */
-                static const char *const wr_names[] = { "WRReader-wal", "WRReader" };
-                for (size_t wi = 0; wi < 2; wi++) {
-                    char fpath[512];
-                    int flen = snprintf(fpath, sizeof(fpath), "%s/%s/%s",
-                                        dpath, de->d_name, wr_names[wi]);
-                    if (flen <= 0 || (size_t)flen >= sizeof(fpath)) continue;
-                    struct stat st;
-                    if (stat(fpath, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-                    if (st.st_size < 32 || st.st_size > 64 * 1024 * 1024) continue;
-                    int sc = find_cover_for_bookid_in_file(fpath, book_id, root, fallback_root, cand, sizeof(cand));
-                    if (cover_consider(sc, cand, out_path, out_sz)) {
-                        closedir(dir);
-                        return true;
-                    }
+                char fpath[512];
+                int flen = snprintf(fpath, sizeof(fpath), "%s/%s/WRReader", dpath, de->d_name);
+                if (flen <= 0 || (size_t)flen >= sizeof(fpath)) continue;
+                struct stat st;
+                if (stat(fpath, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+                int sc = vd_cover_sqlite_find_cover(fpath, book_id, try_url_cb, &uctx, cand, sizeof(cand));
+                if (cover_consider(sc, cand, out_path, out_sz)) {
+                    closedir(dir);
+                    return true;
                 }
             }
             closedir(dir);
         }
     }
 
-    /* Secondary: flat databases / mmkv / shared_prefs */
-    static const char *const db_dirs[] = {
-        "data/data/com.tencent.weread.eink/databases",
+    /* Secondary fallback: non-SQLite mmkv / shared_prefs */
+    static const char *const text_dirs[] = {
         "data/data/com.tencent.weread.eink/files/mmkv",
         "data/data/com.tencent.weread.eink/shared_prefs",
-        "data/user/0/com.tencent.weread.eink/databases",
         "data/user/0/com.tencent.weread.eink/files/mmkv",
         "data/user/0/com.tencent.weread.eink/shared_prefs",
-        "data/data/com.tencent.weread/databases",
         "data/data/com.tencent.weread/files/mmkv",
-        "data/user/0/com.tencent.weread/databases",
         "data/user/0/com.tencent.weread/files/mmkv",
     };
     for (int ri = 0; ri < 2; ri++) {
         if (!roots[ri]) continue;
-        for (size_t di = 0; di < sizeof(db_dirs) / sizeof(db_dirs[0]); di++) {
+        for (size_t di = 0; di < sizeof(text_dirs) / sizeof(text_dirs[0]); di++) {
             char dpath[512];
-            int len = snprintf(dpath, sizeof(dpath), "%s/%s", roots[ri], db_dirs[di]);
+            int len = snprintf(dpath, sizeof(dpath), "%s/%s", roots[ri], text_dirs[di]);
             if (len <= 0 || (size_t)len >= sizeof(dpath)) continue;
             DIR *dir = opendir(dpath);
             if (!dir) continue;
             struct dirent *de;
             while ((de = readdir(dir)) != NULL) {
                 if (de->d_name[0] == '.') continue;
-                if (strstr(de->d_name, "-shm") != NULL || strstr(de->d_name, ".crc") != NULL) continue;
+                if (strstr(de->d_name, ".crc") != NULL) continue;
                 char fpath[512];
                 int flen = snprintf(fpath, sizeof(fpath), "%s/%s", dpath, de->d_name);
                 if (flen <= 0 || (size_t)flen >= sizeof(fpath)) continue;
                 struct stat st;
-                if (stat(fpath, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-                if (st.st_size < 32 || st.st_size > 16 * 1024 * 1024) continue;
-                int sc = find_cover_for_bookid_in_file(fpath, book_id, root, fallback_root, cand, sizeof(cand));
+                if (lstat(fpath, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+                if (st.st_size < 32 || st.st_size > 2 * 1024 * 1024) continue;
+                int sc = find_cover_in_text_file(fpath, book_id, root, fallback_root, cand, sizeof(cand));
                 if (cover_consider(sc, cand, out_path, out_sz)) {
                     closedir(dir);
                     return true;
@@ -2259,43 +1685,22 @@ static int cmd_icon(int argc, char **argv) {
         return 1;
     }
     struct stat st;
-    if (stat(chosen, &st) != 0 || st.st_size <= 0 || st.st_size > 16 * 1024 * 1024) {
+    if (lstat(chosen, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 16 * 1024 * 1024) {
         fprintf(stderr, "cover unreadable: %s\n", chosen);
         return 1;
     }
-    int sw = 0, sh = 0, sn = 0;
-    unsigned char *src = stbi_load(chosen, &sw, &sh, &sn, 1);
+    int sw = 0, sh = 0;
+    unsigned char *src = vd_img_load_gray(chosen, &sw, &sh);
     if (!src || sw < 16 || sh < 16) {
-        if (src) stbi_image_free(src);
+        vd_img_free(src);
         fprintf(stderr, "cannot decode %s (only JPEG / PNG / GIF / BMP)\n", chosen);
         return 1;
     }
     unsigned char *dst = malloc((size_t)W * (size_t)H);
-    if (!dst) { stbi_image_free(src); return 1; }
+    if (!dst) { vd_img_free(src); return 1; }
 
-    /* Fill: crop the source to the target aspect (centred), then box-average down (or nearest up). */
-    int cw = sw, ch = sh, cx = 0, cy = 0;
-    if ((int64_t)sw * H > (int64_t)sh * W) { cw = (int)((int64_t)sh * W / H); cx = (sw - cw) / 2; }
-    else { ch = (int)((int64_t)sw * H / W); cy = (sh - ch) / 2; }
-    if (cw < 1) cw = 1;
-    if (ch < 1) ch = 1;
-    for (int y = 0; y < H; y++) {
-        int y0 = cy + (int)((int64_t)y * ch / H), y1 = cy + (int)((int64_t)(y + 1) * ch / H);
-        if (y1 <= y0) y1 = y0 + 1;
-        if (y1 > sh) y1 = sh;
-        for (int x = 0; x < W; x++) {
-            int x0 = cx + (int)((int64_t)x * cw / W), x1 = cx + (int)((int64_t)(x + 1) * cw / W);
-            if (x1 <= x0) x1 = x0 + 1;
-            if (x1 > sw) x1 = sw;
-            uint32_t sum = 0, n = 0;
-            for (int yy = y0; yy < y1; yy++) {
-                const unsigned char *row = src + (size_t)yy * (size_t)sw;
-                for (int xx = x0; xx < x1; xx++) { sum += row[xx]; n++; }
-            }
-            dst[(size_t)y * W + x] = (unsigned char)(n ? sum / n : 255);
-        }
-    }
-    stbi_image_free(src);
+    vd_img_resize_gray_fill(src, sw, sh, dst, W, H);
+    vd_img_free(src);
 
     /* Thin black frame: covers with a white background still have an edge in the library grid. */
     int fr = W / 120 + 1;
@@ -2320,10 +1725,9 @@ static int cmd_icon(int argc, char **argv) {
     }
 
     char tmp[600];
-    int tl = snprintf(tmp, sizeof(tmp), "%s.tmp", out);
+    int tl = snprintf(tmp, sizeof(tmp), "%s.%ld.tmp", out, (long)getpid());
     if (tl <= 0 || (size_t)tl >= sizeof(tmp)) { free(dst); return 1; }
-    stbi_write_png_compression_level = 9;
-    int ok = stbi_write_png(tmp, W, H, 1, dst, W);
+    bool ok = vd_img_write_png_gray(tmp, W, H, dst);
     free(dst);
     if (!ok || rename(tmp, out) != 0) {
         unlink(tmp);

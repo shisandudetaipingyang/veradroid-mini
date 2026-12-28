@@ -14,7 +14,7 @@ vdd_start() {
     if [ -n "$_vdp" ] && kill -0 "$_vdp" 2>/dev/null; then
         return 0
     fi
-    [ -p "$X/ctl/vdd.cmd" ] || { rm -f "$X/ctl/vdd.cmd"; mkfifo "$X/ctl/vdd.cmd" 2>/dev/null && chmod 666 "$X/ctl/vdd.cmd" 2>/dev/null; }
+    [ -p "$X/ctl/vdd.cmd" ] || { rm -f "$X/ctl/vdd.cmd"; mkfifo "$X/ctl/vdd.cmd" 2>/dev/null && chmod 622 "$X/ctl/vdd.cmd" 2>/dev/null; }
     ( cd / && exec "$VD/bin/vdd" \
         --work-dir "$W" \
         --kfb-dir "$X" \

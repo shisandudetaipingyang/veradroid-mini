@@ -423,8 +423,6 @@ sleep_apply_body() { # saver | active
         sleep_fl_save
         sleep_fl_guard
         touch $X/ctl/sleep
-        # 设了锁屏密码：冻结前先让桌面把锁屏盖上（显示桥已被 ctl/sleep 挡住，看不到），醒来时第一帧就是锁屏
-        type lock_request >/dev/null 2>&1 && lock_request
         usleep 300000
         # 先画屏保，再冻结（用户报告 PW4 0.8.8：按电源键“要等 1 分钟左右才有反应”）。以前是先冻结：android_freeze 里的 sync
         # 在真机上要把 vfat 上镜像文件的脏页写完（刚装完应用 / 在编译 / 在换页时可以是几十秒），逐个进程发 SIGSTOP 也要
@@ -507,7 +505,6 @@ sleep_apply_body() { # saver | active
             else android_thaw 2>/dev/null; fi
         fi
         rm -f $W/saver_frozen $W/saver_nofreeze $W/idlefz
-        type lock_reset_check >/dev/null 2>&1 && { lock_reset_check; lock_request; }
         ( usleep 500000; trust_unlock ) </dev/null >/dev/null 2>&1 3>&- &
         if [ -f $W/splash.on ]; then
             t "screensaver off during boot splash: keeping ctl/sleep until splash_end"

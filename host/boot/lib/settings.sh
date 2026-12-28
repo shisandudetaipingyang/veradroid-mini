@@ -336,6 +336,7 @@ settings_load() {
     case "$(uname -r)" in
         3.*|4.1.*) [ -f "$VD/models/old-base.conf" ] && . "$VD/models/old-base.conf" ;;
     esac
+    case "$m" in ''|*[!a-z0-9_-]*) m= ;; esac
     if [ -n "$m" ] && [ -f "$VD/models/$m.conf" ]; then
         . "$VD/models/$m.conf"
     fi
@@ -367,8 +368,17 @@ settings_load() {
     case "${UPDATE_CHANNEL:-stable}" in beta) UPDATE_CHANNEL=beta ;; *) UPDATE_CHANNEL=stable ;; esac
     # 排障 / 测试用的覆盖：系统盘没挂上时也能改（settings.conf 在系统盘里）
     [ -f "$VD/slim" ] && SLIM=$(cat "$VD/slim" 2>/dev/null)
-    # 同上，任意设置（KEY=value 行，比如测试时 LOWMEM=off / KINDLE_UI=keep）：程序目录在用户分区上，不用先挂系统盘
-    [ -f "$VD/settings.test" ] && . "$VD/settings.test"
+    # 同上，任意设置（KEY=value 行，比如测试时 LOWMEM=off / KINDLE_UI=keep）：绝不直接 source VFAT 文件以防代码执行
+    if [ -f "$VD/settings.test" ] && [ ! -L "$VD/settings.test" ]; then
+        while IFS= read -r _st_l || [ -n "$_st_l" ]; do
+            _st_l=$(printf '%s' "$_st_l" | tr -d '\r')
+            case "$_st_l" in ''|'#'*) continue ;; *=*) ;; *) continue ;; esac
+            _st_k=${_st_l%%=*}; _st_v=${_st_l#*=}
+            case "$_st_k" in [A-Z][A-Z0-9_]*) ;; *) continue ;; esac
+            case "$_st_v" in ''|*[!A-Za-z0-9._:/-]*) continue ;; esac
+            eval "$_st_k=\$_st_v"
+        done < "$VD/settings.test"
+    fi
     # Low-memory mode: page-turn animation is an optional heavy feature, off unless the user chose one.
     if lowmem && ! grep -qs '^KFB_ANIM_MODE=' "$SYS/settings.conf"; then KFB_ANIM_MODE=0; fi
     # 先按全局 KFB_SMOOTH 展开再记下全局值：面板 / 设置页显示和修改的是全局实际生效设置，
@@ -479,7 +489,7 @@ settings_apply() {
                 GESTURE_HINT=all|GESTURE_HINT=stuck|GESTURE_HINT=off|GESTURE_HINT=default) ;; GESTURE_HINT=*) continue ;;
                 PAGE_KEYS_MAP=volume|PAGE_KEYS_MAP=page|PAGE_KEYS_MAP=dpad|PAGE_KEYS_MAP=default) ;; PAGE_KEYS_MAP=*) continue ;;
                 PAGE_KEYS_SWAP=0|PAGE_KEYS_SWAP=1|PAGE_KEYS_SWAP=default) ;; PAGE_KEYS_SWAP=*) continue ;;
-                KLIB_BIND=0|KLIB_BIND=ro|KLIB_BIND=1|KLIB_BIND=default) ;; KLIB_BIND=*) continue ;;
+                KLIB_BIND=0|KLIB_BIND=ro|KLIB_BIND=default) ;; KLIB_BIND=*) continue ;;
                 BG_FREEZE=0|BG_FREEZE=1|BG_FREEZE=default) ;; BG_FREEZE=*) continue ;;
                 KFB_SAVER_TRANS=0|KFB_SAVER_TRANS=1|KFB_SAVER_TRANS=default) ;; KFB_SAVER_TRANS=*) continue ;;
                 CLOCK_OVERLAY=0|CLOCK_OVERLAY=1|CLOCK_OVERLAY=default) ;; CLOCK_OVERLAY=*) continue ;;
@@ -504,7 +514,7 @@ settings_apply() {
             sa_ok=1
             sa_in=$(awk 'END { print NR + 0 }' "$SYS/settings.conf" 2>/dev/null)
             awk '{ print }' "$SYS/settings.conf" > "$sa_tmp" 2>/dev/null &&
-                [ "$(wc -l < "$sa_tmp" 2>/dev/null | tr -d ' ')" = "$sa_in" ] || sa_ok=0
+                [ "$(awk 'END { print NR + 0 }' "$sa_tmp" 2>/dev/null)" = "$sa_in" ] || sa_ok=0
             while [ "$sa_ok" = 1 ] && IFS='=' read -r sa_k sa_v; do
                 [ -n "$sa_k" ] || continue
                 sa_exp=$(awk -v k="$sa_k" 'index($0, k "=") != 1 { n++ } END { print n + 0 }' "$sa_tmp" 2>/dev/null)
@@ -512,7 +522,7 @@ settings_apply() {
                 grep -v "^${sa_k}=" "$sa_tmp" > "$sa_tmp.n" 2>/dev/null
                 [ $? -le 1 ] || { sa_ok=0; break; }
                 [ "$sa_v" = default ] || printf '%s=%s\n' "$sa_k" "$sa_v" >> "$sa_tmp.n" 2>/dev/null || { sa_ok=0; break; }
-                [ "$(wc -l < "$sa_tmp.n" 2>/dev/null | tr -d ' ')" = "$sa_exp" ] || { sa_ok=0; break; }
+                [ "$(awk 'END { print NR + 0 }' "$sa_tmp.n" 2>/dev/null)" = "$sa_exp" ] || { sa_ok=0; break; }
                 mv -f "$sa_tmp.n" "$sa_tmp" || { sa_ok=0; break; }
             done < "$sfile.upd"
             if [ "$sa_ok" = 1 ] && mv -f "$sa_tmp" "$SYS/settings.conf"; then :

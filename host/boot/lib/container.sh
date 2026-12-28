@@ -567,7 +567,7 @@ binder_repair() {
     # mount --bind on the host path $R/dev/binder leaves a nested mount under
     # $SYS that stop/storage_umount must clear, or Kindle userstore unmount fails.
     p=$(cat $W/pid 2>/dev/null)
-    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null && [ -d /proc/$p/ns/mnt ]; then
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null && [ -e /proc/$p/ns/mnt ]; then
         nsenter -t "$p" -m -- /bin/sh -c '
             target=/dev/binder
             if [ -d "$target" ]; then umount "$target" 2>/dev/null; rmdir "$target" 2>/dev/null; fi
@@ -748,42 +748,38 @@ run_in_ns() {
         mkdir -p $R/data/media/0/Books $R/data/local/tmp
         chmod 777 $R/data/media $R/data/media/0 $R/data/media/0/Books $R/data/local/tmp 2>/dev/null
         swgl="$R/data/local/tmp/vd_swgl.list"
+        if [ -L "$swgl" ]; then rm -f "$swgl" 2>/dev/null || true; fi
         if [ ! -f "$swgl" ] && [ -f "$R/system/etc/vd_swgl.list" ]; then cp "$R/system/etc/vd_swgl.list" "$swgl" 2>/dev/null || true; fi
-        if [ -f "$swgl" ]; then
+        if [ -f "$swgl" ] && [ ! -L "$swgl" ]; then
             for _pkg in com.jd.app.reader.pro com.jingdong.app.reader; do
                 grep -qx "$_pkg" "$swgl" 2>/dev/null || printf '%s\n' "$_pkg" >> "$swgl"
             done
             if grep -qx "app.reeden.eink" "$swgl" 2>/dev/null; then
-                sed -i '/^app\.reeden\.eink$/d' "$swgl" 2>/dev/null || true
+                _sw_t="$swgl.tmp.$$"
+                grep -vx 'app\.reeden\.eink' "$swgl" > "$_sw_t" 2>/dev/null && mv -f "$_sw_t" "$swgl" || rm -f "$_sw_t"
             fi
             chmod 644 "$swgl" 2>/dev/null || true
         fi
         upload_dir_fix 2>/dev/null     # 安装包暂存目录：Android 开机前就准备好（common.sh）
-        # Kindle 的 documents 属于它自己的框架用户、权限 755：Android 应用（传书网页）写不进去，“传到 Kindle 书库”报 Permission denied。
-        # 给其他用户加上写权限（FUSE 那一侧的 /mnt/us/documents 本来就是 777）。
-        [ -d /mnt/base-us/documents ] && chmod o+rwx /mnt/base-us/documents 2>/dev/null
-        # 绑在 /data 外面（$R$KLIB_MP），/data/media/0/KindleLibrary 是指过去的符号链接（common.sh 的 klib_link，2026-11-13 事故：
-        # Android 的 installd 递归删 /data/media/0 时穿过了以前直接绑在那里的 documents）。链接弄不好就不绑：宁可 Android 里看不到书库。
-        # legacy：这个 bind 在 unshare -m 的私有挂载命名空间里，容器的进程全死后随命名空间消失；stop.sh 再按 $R 下的挂载兜底卸一遍。
-        # 只在模拟器上验证过的机型（$VD/tested = emulator-only）：默认不把 Kindle 书库绑进 Android——这些机型没有真机验证，
-        # Android 里的任何意外都碰不到用户的书（设置里 KLIB_BIND=ro 可只读挂载、KLIB_BIND=1 可读写挂载）。KindleLibrary 链接照建，默认指向空目录。
-        KLIB_SKIP=; [ "$(cat $VD/tested 2>/dev/null)" = emulator-only ] && [ "${KLIB_BIND:-0}" != 1 ] && [ "${KLIB_BIND:-0}" != ro ] && KLIB_SKIP=1
-        [ -n "$KLIB_SKIP" ] && echo "veradroid: emulator-only model: Kindle library not bound into Android" >&2
-        if [ -z "$KLIB_SKIP" ] && [ -d /mnt/base-us/documents ] && [ -d $R$KLIB_MP ]; then
+        # A4 安全修复：不再给 /mnt/base-us/documents 加 o+rwx；Kindle 书库默认以只读方式绑进容器（KLIB_BIND=ro），防止容器内应用逃逸修改宿主文件。
+        # 绑在 /data 外面（$R$KLIB_MP），/data/media/0/KindleLibrary 是指过去的符号链接（common.sh 的 klib_link）。
+        # 只在模拟器上验证过的机型（$VD/tested = emulator-only）：默认不绑；显式设 KLIB_BIND=ro 可只读挂载。
+        : "${KLIB_BIND:=ro}"
+        KLIB_SKIP=
+        [ "$KLIB_BIND" = 0 ] && KLIB_SKIP=1
+        [ "$(cat $VD/tested 2>/dev/null)" = emulator-only ] && [ "$KLIB_BIND" != ro ] && KLIB_SKIP=1
+        [ -n "$KLIB_SKIP" ] && echo "veradroid: Kindle library not bound into Android (KLIB_BIND=$KLIB_BIND)" >&2
+        if [ -z "$KLIB_SKIP" ] && [ -d /mnt/base-us/documents ] && [ ! -L /mnt/base-us/documents ] && [ -d $R$KLIB_MP ]; then
             if klib_link $R/data; then
                 mount --bind /mnt/base-us/documents $R$KLIB_MP
-                # Kindle 买的书的侧边数据（Downloads）和词典在 Android 里只读（common.sh 的 klib_protect，同完整版 2.0.80；#183）
-                [ "${KLIB_BIND:-0}" != ro ] && type klib_protect >/dev/null 2>&1 && klib_protect $R$KLIB_MP
-                if [ "${KLIB_BIND:-0}" = ro ]; then
-                    mount -o remount,ro,bind $R$KLIB_MP 2>/dev/null || { umount $R$KLIB_MP 2>/dev/null; echo "veradroid: ro bind failed, Kindle library NOT bound" >&2; }
-                fi
+                mount -o remount,ro,bind $R$KLIB_MP 2>/dev/null || { umount $R$KLIB_MP 2>/dev/null; echo "veradroid: ro bind failed, Kindle library NOT bound" >&2; }
             else echo "veradroid: KindleLibrary link not in place, Kindle library NOT bound into Android" >&2; fi
         fi
         type media_mount >/dev/null 2>&1 && media_mount   # 用户开启的书 / 媒体目录（VeraDroid-Media）：vfat 在才绑，不在就盖一层只读空目录（media.sh）
         # Kindle 自带字体（宋体/黑体/Bookerly 等）只读绑进 Android，阅读器可以直接选，不复制、不打包
         mkdir -p $R/data/media/0/KindleFonts $R/data/media/0/Fonts
-        [ -d /usr/java/lib/fonts ] && mount --bind /usr/java/lib/fonts $R/data/media/0/KindleFonts
-        [ -d $VD/fonts ] && mount --bind $VD/fonts $R/data/media/0/Fonts
+        [ -d /usr/java/lib/fonts ] && [ ! -L /usr/java/lib/fonts ] && mount --bind /usr/java/lib/fonts $R/data/media/0/KindleFonts
+        [ -d $VD/fonts ] && [ ! -L $VD/fonts ] && mount --bind $VD/fonts $R/data/media/0/Fonts
         # 挂载 Kindle 原生用户字体目录（/mnt/base-us/fonts，如京华老宋体），只读绑进 Android 防止写脏或干扰 Kindle 字体索引（社区 #37）
         # 微信读书目录只挂到子目录 /sdcard/WeRead/Fonts/KindleFonts，保证 /sdcard/WeRead/Fonts 本身可写（否则微信读书在线下载字体报 EROFS 失败）；
         # Android FUSE sdcard 守护进程会屏蔽 S_IFLNK 符号链接，因此改用按文件只读 bind-mount（最多 16 个 .ttf/.otf/.ttc）：

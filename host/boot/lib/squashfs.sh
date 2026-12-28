@@ -97,13 +97,21 @@ sqsh_apply_pending() {
         return 0
     fi
     _sap_want=$(head -n 1 "$SYS/system.sqsh.new.sha256" 2>/dev/null | tr -cd '0-9a-fA-F' | tr 'A-Z' 'a-z')
-    if [ -n "$_sap_want" ] && command -v sha256sum >/dev/null 2>&1; then
+    if [ "${#_sap_want}" -ne 64 ]; then
+        t "[sqsh] refusing system.sqsh.new without valid 64-hex .sha256 sidecar"
+        rm -f "$SYS/system.sqsh.new" "$SYS/system.sqsh.new.sha256" 2>/dev/null || true
+        return 0
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
         _sap_got=$(sha256sum "$SYS/system.sqsh.new" 2>/dev/null | awk '{print tolower($1); exit}')
         if [ "$_sap_got" != "$_sap_want" ]; then
             t "[sqsh] discarding corrupt system.sqsh.new (sha256 mismatch)"
             rm -f "$SYS/system.sqsh.new" "$SYS/system.sqsh.new.sha256" 2>/dev/null || true
             return 0
         fi
+    else
+        t "[sqsh] refusing system.sqsh.new (sha256sum unavailable)"
+        return 0
     fi
     _sap_old_loop=$(sqsh_find_loop "$SYS/system.sqsh" 2>/dev/null || true)
     [ -n "$_sap_old_loop" ] && losetup -d "$_sap_old_loop" 2>/dev/null || true

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Cross-compile vdprefetch for ARMv7 Kindle (Cortex-A9, zero hardware SDIV/UDIV).
+
+CROSS ?= arm-linux-gnueabihf-
+CC := $(CROSS)gcc
+OBJDUMP := $(CROSS)objdump
+STRIP := $(CROSS)strip
+
+CFLAGS := -O2 -static -mcpu=cortex-a9 -std=gnu99 -Wall -Wextra -Werror \
+          -D_FILE_OFFSET_BITS=64 -ffunction-sections -fdata-sections
+LDFLAGS := -static -Wl,--gc-sections
+
+TARGET := vdprefetch
+SRC := vdprefetch.c
+
+.PHONY: all clean check-idiv
+
+all: $(TARGET)
+
+$(TARGET): $(SRC)
+	$(CC) $(CFLAGS) -o $@ $(SRC) $(LDFLAGS)
+	$(STRIP) --strip-debug $@
+
+check-idiv: $(TARGET)
+	@cnt=$$($(OBJDUMP) -d $(TARGET) | grep -cE '\b[su]div\b' || true); \
+	echo "IDIV_COUNT=$$cnt"; \
+	test "$$cnt" -eq 0
+
+clean:
+	rm -f $(TARGET)

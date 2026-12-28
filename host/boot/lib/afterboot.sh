@@ -782,6 +782,11 @@ mini_rescan_apks() {
             [ -f "$f" ] || continue
             mini_installing_flag_set
             _ab_bn=$(basename "$f")
+            case "$_ab_bn" in
+                MiniStub*.apk|VeraHome*.apk|VeraIME*.apk|com.veradroid.mini*.apk|com.veradroid.home*.apk|com.veradroid.ime*.apk)
+                    t "after_boot: preinstall skipping internal system APK $_ab_bn"
+                    continue ;;
+            esac
             _ab_sig="${_ab_bn}:$(apk_size "$f")"
             case "$_mr_seen" in *" $_ab_sig "*) continue ;; esac
             if apk_done_has "$f"; then continue; fi
@@ -864,7 +869,6 @@ after_boot() {
     done
     t "after_boot: boot completed"
     rm -f $SYS/sysfont.try       # 带着系统字体开机完成了（container.sh 的 sysfont_prepare）
-    type lock_reset_check >/dev/null 2>&1 && lock_reset_check   # USB 上的锁屏密码重置文件（lock.sh）
     boot_data_check
     type media_rw >/dev/null 2>&1 && media_rw       # 书 / 媒体目录（VeraDroid-Media）的可写层（media.sh；bind 风格，和 pw6 / k49 一样）
     type media_verify >/dev/null 2>&1 && media_verify   # VeraDroid-Media 各目录的文件个数没少（media.sh）
@@ -920,22 +924,6 @@ after_boot() {
     # /data/media/0 is 0771 root:sdcard_rw on a clean image; VeraHome's uid is
     # not in that group, so it cannot even traverse into .upload. Fix the parent
     # too, or every transfer fails with "Permission denied".
-    # 离线更新文件夹（lib/localupdate.sh）：装好就有这个文件夹和一份说明，用户才知道离线包往哪里放
-    if [ ! -f $VD/update/README.txt ]; then
-        mkdir -p $VD/update 2>/dev/null && cat > $VD/update/README.txt 2>/dev/null <<'RDME'
-VeraDroid 离线更新
-
-把离线更新包原样放进这个文件夹（不用解压），任选一种：
-  - veradroid-pw6-版本号.tar.gz 或 veradroid-k49-版本号.tar.gz
-  - 整个离线包 VeraDroid-Offline.zip 或 VeraDroid-Offline-Experimental.zip
-
-Paperwhite 6 / Colorsoft 用 pw6 的包，其他机型（PW5、KT5、KT6、Scribe 等）用 k49 的包；
-放错的、版本不比现在新的会自动跳过（不会降级）。
-
-下次在书库里点“VeraDroid”启动时自动校验并安装，装完包会删掉。
-结果写在这个文件夹的 result.txt 里。
-RDME
-    fi
     upload_dir_fix || t "after_boot: upload staging dir $SYS/data/media/0/.upload is not usable ($(ls -ldn $SYS/data/media/0/.upload 2>&1))"
     # 桌面的主题 / 状态目录 .vdhome：系统重装后 VeraHome 的 uid 可能变了（Scribe 2 模拟器实测 u0_a4 -> u0_a2），
     # 目录还属于旧 uid 时壁纸 / 自定义图标写不进去。每次开机把它交给当前的 VeraHome。
@@ -1075,6 +1063,11 @@ RDME
             [ -f "$f" ] || continue
             mini_installing_flag_set
             _ab_bn=$(basename "$f")
+            case "$_ab_bn" in
+                MiniStub*.apk|VeraHome*.apk|VeraIME*.apk|com.veradroid.mini*.apk|com.veradroid.home*.apk|com.veradroid.ime*.apk)
+                    t "after_boot: preinstall skipping internal system APK $_ab_bn"
+                    continue ;;
+            esac
             _ab_sig="${_ab_bn}:$(apk_size "$f")"
             case "$_ab_seen" in
                 *" $_ab_sig "*)

@@ -5,10 +5,13 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.BatteryManager;
 import android.os.Process;
+import android.system.Os;
+import android.system.OsConstants;
 import android.util.Log;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
@@ -137,11 +140,17 @@ final class KfbBridge {
     }
 
     static void sendCmd(final String cmd) {
-        if (cmd == null || cmd.trim().isEmpty()) return;
+        if (cmd == null) return;
+        final String trimmed = cmd.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 512) return;
+        if (trimmed.indexOf('\n') >= 0 || trimmed.indexOf('\r') >= 0 || trimmed.indexOf('\0') >= 0) {
+            Log.w(TAG, "sendCmd rejected control character");
+            return;
+        }
         SENDER.execute(new Runnable() {
             @Override
             public void run() {
-                writeCmd(cmd.trim());
+                writeCmd(trimmed);
             }
         });
     }
@@ -188,6 +197,8 @@ final class KfbBridge {
             fos = new FileOutputStream(tmp);
             fos.write(data);
             fos.flush();
+            fos.close();
+            fos = null;
             ok = true;
         } catch (Throwable e) {
             Log.w(TAG, "writeAtomic(" + target.getPath() + ") failed: " + e);
@@ -206,19 +217,24 @@ final class KfbBridge {
     }
 
     private static boolean writeCmd(String line) {
-        byte[] b = (line + "\n").getBytes(StandardCharsets.UTF_8);
-        FileOutputStream fos = null;
+        // Leading newline ends any half-line poison left in the FIFO by an untrusted app.
+        byte[] b = ("\n" + line + "\n").getBytes(StandardCharsets.UTF_8);
+        FileDescriptor fd = null;
         try {
-            fos = new FileOutputStream(CMD_FIFO);
-            fos.write(b);
-            fos.flush();
+            fd = Os.open(CMD_FIFO.getPath(), OsConstants.O_WRONLY | OsConstants.O_NONBLOCK, 0);
+            int off = 0;
+            while (off < b.length) {
+                int w = Os.write(fd, b, off, b.length - off);
+                if (w <= 0) return false;
+                off += w;
+            }
             return true;
         } catch (Throwable t) {
             Log.w(TAG, "writeCmd(" + line + ") failed: " + t);
             return false;
         } finally {
-            if (fos != null) {
-                try { fos.close(); } catch (Throwable ignored) {}
+            if (fd != null) {
+                try { Os.close(fd); } catch (Throwable ignored) {}
             }
         }
     }

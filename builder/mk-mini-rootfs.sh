@@ -227,11 +227,10 @@ if [ ! -f "$STAGE/system/framework/oat/arm/services.odex" ]; then
 fi
 echo "[mk-mini-rootfs] Verified pre-dexpreopted services.jar + oat/arm/services.odex ($(wc -c < "$STAGE/system/framework/oat/arm/services.odex" | tr -d ' ') bytes)"
 
-# Optional: inject verified #57 android.eink.* framework.jar override if FRAMEWORK_JAR is provided
+# Standalone FRAMEWORK_JAR override breaks ART boot.art/boot.oat/services.odex checksums unless rebuilt together.
 if [ -n "${FRAMEWORK_JAR:-}" ] && [ -f "$FRAMEWORK_JAR" ]; then
-    cp -f "$FRAMEWORK_JAR" "$STAGE/system/framework/framework.jar"
-    chmod 644 "$STAGE/system/framework/framework.jar"
-    echo "[mk-mini-rootfs] Injected framework.jar override: $FRAMEWORK_JAR ($(wc -c < "$STAGE/system/framework/framework.jar" | tr -d ' ') bytes)"
+    echo "ERROR: Standalone FRAMEWORK_JAR override is blocked because boot.art/boot.oat/services.odex must be rebuilt together to avoid ART checksum mismatch and bootloop." >&2
+    exit 1
 fi
 
 # Optional: pre-bake WeRead ART Baseline Profile (primary.prof) for immediate speed-profile AOT on first boot

@@ -220,6 +220,7 @@ model_prop_fix() {
         pw7) mp_name="Kindle Paperwhite 7" ;;
         cs)  mp_name="Kindle Colorsoft" ;;
         pw5) mp_name="Kindle Paperwhite 5" ;;
+        kt5) mp_name="Kindle 2022" ;;
         kt6) mp_name="Kindle 2024" ;;
         kt7) mp_name="Kindle 2025" ;;
         ks)  mp_name="Kindle Scribe" ;;
@@ -388,7 +389,8 @@ zram_on() {
             [ "$(cat $Z/disksize)" != 0 ] && echo 1 > $Z/reset
             if [ "$(cat $Z/disksize)" = 0 ]; then
                 zram_algo_lz4 "$Z"
-                echo $((ZRAM_MB * 1048576)) > $Z/disksize && mkswap /dev/zram0 >/dev/null && swapon_prio 100 /dev/zram0 || {
+                _zr_bytes=$(awk -v m="$ZRAM_MB" 'BEGIN { printf "%.0f", m * 1048576 }')
+                echo "$_zr_bytes" > $Z/disksize && mkswap /dev/zram0 >/dev/null && swapon_prio 100 /dev/zram0 || {
                     echo 1 > $Z/reset 2>/dev/null; t "zram failed"; }
             else
                 t "zram0 busy, skipped"
@@ -916,13 +918,18 @@ dedup_start() {
     alive $W/dedup.pid && return 0
     (
         while [ -f $W/pid ]; do
-            if [ -f $W/frozen ] || [ -f $W/saver_frozen ]; then sleep 60; continue; fi
-            # CACHE_DEDUP_MIN_AVAIL_KB：可用内存低于它才丢（0 = 每次都丢）。0.4.1 起是“低于 80 MB 才丢、30 秒一次”，
-            # 但多数机器可用内存在 100 MB 以上，于是几乎从不去重，页缓存一直存三份、ext4 那一份被挤出去反复读盘。
+            if [ -f $W/frozen ] || [ -f $W/saver_frozen ] || [ -f $W/idlefz ]; then sleep 60; continue; fi
+            _dd_vdp=$(cat "$W/vdd.pid" 2>/dev/null)
+            if [ -n "$_dd_vdp" ] && kill -0 "$_dd_vdp" 2>/dev/null; then sleep 30; continue; fi
+            # CACHE_DEDUP_MIN_AVAIL_KB：可用内存低于它才丢（0 = 每次都丢）。
             _dd_min=${CACHE_DEDUP_MIN_AVAIL_KB:-0}
-            _dd_av=$(awk '/^MemAvailable:/{a=$2} /^MemFree:/{f=$2} /^Buffers:/{b=$2} /^Cached:/{c=$2} END{print (a>0 ? a : f+b+c)+0}' /proc/meminfo 2>/dev/null)
-            if [ "${_dd_min:-0}" = 0 ] || { [ "${_dd_av:-0}" -gt 0 ] && [ "$_dd_av" -lt "$_dd_min" ] 2>/dev/null; }; then
+            if [ "${_dd_min:-0}" = 0 ]; then
                 "$VD/bin/vdloopdio" --drop "$SYSTEM_IMG" $bk 2>/dev/null
+            else
+                _dd_av=$(awk '/^MemAvailable:/{a=$2} /^MemFree:/{f=$2} /^Buffers:/{b=$2} /^Cached:/{c=$2} END{print (a>0 ? a : f+b+c)+0}' /proc/meminfo 2>/dev/null)
+                if [ "${_dd_av:-0}" -gt 0 ] && [ "$_dd_av" -lt "$_dd_min" ] 2>/dev/null; then
+                    "$VD/bin/vdloopdio" --drop "$SYSTEM_IMG" $bk 2>/dev/null
+                fi
             fi
             sleep ${CACHE_DEDUP_S:-3}
         done

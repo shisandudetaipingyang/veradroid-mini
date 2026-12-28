@@ -16,11 +16,17 @@ while True:
 if img is None:
     r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'kimage.py'), sys.argv[1], out])
     sys.exit(r.returncode)
-open(out + '.Image', 'wb').write(img)
+with open(out + '.Image', 'wb') as f:
+    f.write(img)
 print('Image', len(img))
 c = img.find(b'IKCFG_ST')
 if c >= 0:
     e = img.find(b'IKCFG_ED', c)
-    open(out + '.config', 'wb').write(gzip.decompress(img[c + 8:e])); print('config extracted')
+    if e > c + 8:
+        with open(out + '.config', 'wb') as f:
+            f.write(gzip.decompress(img[c + 8:e]))
+        print('config extracted')
 b = img.find(b'Linux version ')
-print(img[b:img.find(b'\n', b)].decode(errors='replace'))
+if b >= 0:
+    nl = img.find(b'\n', b)
+    print(img[b:nl if nl >= 0 else None].decode(errors='replace'))

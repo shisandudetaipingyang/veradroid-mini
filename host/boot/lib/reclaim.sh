@@ -19,18 +19,18 @@ VDR_FREED_KB=0
 VDR_FREED_MB=0
 vdr_log() {
     printf '%s\n' "reclaim: $*"
-    mkdir -p "$VDR_TOP/veradroid/logs" 2>/dev/null || true
-    echo "[$(date '+%F %T')] $*" >> "$VDR_TOP/veradroid/logs/reclaim.log" 2>/dev/null || true
+    mkdir -p "$VDR_TOP/veradroid-mini/logs" 2>/dev/null || true
+    echo "[$(date '+%F %T')] $*" >> "$VDR_TOP/veradroid-mini/logs/reclaim.log" 2>/dev/null || true
     return 0
 }
 # 分区剩余空间（KB）。df 的设备名太长会折行，所以取最后一行从右数第三列
 vdr_free_kb() { df -k "$VDR_TOP" 2>/dev/null | awk 'NR > 1 { l = $0 } END { n = split(l, a, " "); if (n >= 3) print a[n - 2] + 0; else print 0 }'; }
-vdr_installed() { [ -f "$VDR_TOP/veradroid/boot/veradroid.sh" ]; }
+vdr_installed() { [ -f "$VDR_TOP/veradroid-mini/boot/veradroid.sh" ]; }
 vdr_android_up() { vdr_p=$(cat "$VDR_SHM/pid" 2>/dev/null) || vdr_p=; [ -n "$vdr_p" ] && kill -0 "$vdr_p" 2>/dev/null; }
 # 安装 / 更新正在进行（或半截）：什么都不碰
 vdr_busy() {
-    [ -f "$VDR_TOP/veradroid/state/install.incomplete" ] && return 0
-    for vdr_l in "$VDR_TOP/veradroid/state/install.lock" "$VDR_TOP/veradroid/state/autoupdate.lock" "$VDR_TOP/veradroid-install.lock" "$VDR_TOP/veradroid-autoupdate.lock"; do   # 后两个 root-legacy
+    [ -f "$VDR_TOP/veradroid-mini/state/install.incomplete" ] && return 0
+    for vdr_l in "$VDR_TOP/veradroid-mini/state/install.lock" "$VDR_TOP/veradroid-mini/state/autoupdate.lock" "$VDR_TOP/veradroid-mini-install.lock" "$VDR_TOP/veradroid-mini-autoupdate.lock"; do
         vdr_p=$(cat "$vdr_l/pid" 2>/dev/null) || vdr_p=
         [ -n "$vdr_p" ] && [ "$vdr_p" != "$$" ] && kill -0 "$vdr_p" 2>/dev/null && return 0
     done
@@ -150,11 +150,11 @@ vdr_pre_ext4() {
 # 装 VeraDroid 的目录（没有 loop 镜像的机型上它就是 Kindle 的分区）里：半截安装 / 回退留下的 *.failed.*；没装 VeraDroid 时整套系统部分
 # 更新以后新版本已经正常开机（boot-ok 比 version 新）并且那次开机是 VDR_BAK_MIN 分钟（默认一天）以前的事
 vdr_boot_proven() { # 系统目录
-    vdr_bo=$VDR_TOP/veradroid/state/boot-ok
+    vdr_bo=$VDR_TOP/veradroid-mini/state/boot-ok
     [ -f "$vdr_bo" ] && [ -f "$1/version" ] && [ "$vdr_bo" -nt "$1/version" ] && [ -n "$(find "$vdr_bo" -mmin +${VDR_BAK_MIN:-1440} 2>/dev/null)" ]
 }
 vdr_sys_leftover() { # [full]
-    vdr_s=$VDR_TOP/system/veradroid
+    vdr_s=$VDR_TOP/system/veradroid-mini
     [ -d "$vdr_s" ] || return 0
     # 它自己是个挂载点（loop 系统盘）：里面的东西不占 Kindle 的分区
     if awk -v d="$vdr_s" '$2 == d { f = 1 } END { exit !f }' "$VDR_PROC/mounts" 2>/dev/null; then return 0; fi
@@ -189,12 +189,12 @@ vdr_pid_ours() { # pid：还活着、而且是安装器 / 自动更新 / VeraDro
 }
 vdr_attached() { grep -qs "veradroid-mini-sys.img" "$VDR_SYSBLOCK"/loop*/loop/backing_file; }
 vdr_stray() {
-    for vdr_t in "$VDR_TOP"/veradroid/state/install.[0-9]* "$VDR_TOP"/veradroid-install.[0-9]*; do   # 后一个 root-legacy
+    for vdr_t in "$VDR_TOP"/veradroid-mini/state/install.[0-9]* "$VDR_TOP"/veradroid-mini-install.[0-9]*; do
         [ -d "$vdr_t" ] || continue
         vdr_pid_ours "${vdr_t##*.}" && continue
         vdr_rm_tree "$vdr_t" || true
     done
-    for vdr_t in "$VDR_TOP"/veradroid.bak.*; do   # root-legacy: 很早的版本留下的程序目录备份
+    for vdr_t in "$VDR_TOP"/veradroid-mini.bak.*; do
         [ -d "$vdr_t" ] || continue
         vdr_rm_tree "$vdr_t" || true
     done
@@ -206,7 +206,7 @@ vdr_stray() {
     done
     # 没有 ext 超级块、没挂着、没有 loop 抓着的系统盘镜像（建盘被打断）：里面不可能有数据
     if [ -f "$VDR_TOP/veradroid-mini-sys.img" ] && ! vdr_busy && ! vdr_attached \
-       && ! awk -v d="$VDR_TOP/system/veradroid" '$2 == d { f = 1 } END { exit !f }' "$VDR_PROC/mounts" 2>/dev/null; then
+       && ! awk -v d="$VDR_TOP/system/veradroid-mini" '$2 == d { f = 1 } END { exit !f }' "$VDR_PROC/mounts" 2>/dev/null; then
         vdr_mg=$(dd if="$VDR_TOP/veradroid-mini-sys.img" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
         if [ -n "$vdr_mg" ] && [ "$vdr_mg" != 53ef ]; then
             vdr_log "the system image has no filesystem (magic $vdr_mg): an interrupted install"
@@ -219,8 +219,8 @@ vdr_stray() {
         vdr_rm_tree "$vdr_t" || true
     done
     # 离线更新的暂存（装完 / 失败都会自己删；留下来的是被打断的）
-    if [ -d "$VDR_TOP/veradroid/state/update.stage" ] && [ ! -d "$VDR_SHM/localupdate.lock" ] && ! vdr_busy; then
-        vdr_rm_tree "$VDR_TOP/veradroid/state/update.stage" || true
+    if [ -d "$VDR_TOP/veradroid-mini/state/update.stage" ] && ! vdr_busy; then
+        vdr_rm_tree "$VDR_TOP/veradroid-mini/state/update.stage" || true
     fi
     return 0
 }
@@ -236,7 +236,7 @@ vdr_fs_kb() { # 超级块里文件系统的大小（KB）
 }
 vdr_tool() {
     command -v "$1" 2>/dev/null && return 0
-    if [ -x "$VDR_TOP/veradroid/bin/$1" ]; then echo "$VDR_TOP/veradroid/bin/$1"; return 0; fi
+    if [ -x "$VDR_TOP/veradroid-mini/bin/$1" ]; then echo "$VDR_TOP/veradroid-mini/bin/$1"; return 0; fi
     return 1
 }
 # 把没挂着的镜像缩到刚好放得下里面的东西（超级块说文件系统不超过目标才截短：和 storage.sh 的 st_cut 同一道闸）
@@ -275,7 +275,7 @@ vdr_img_leftover() {
     [ -f "$VDR_TOP/veradroid-mini-sys.img" ] || return 0
     vdr_installed && return 0
     vdr_busy && return 0
-    if awk -v d="$VDR_TOP/system/veradroid" '$2 == d { f = 1 } END { exit !f }' "$VDR_PROC/mounts" 2>/dev/null; then return 0; fi
+    if awk -v d="$VDR_TOP/system/veradroid-mini" '$2 == d { f = 1 } END { exit !f }' "$VDR_PROC/mounts" 2>/dev/null; then return 0; fi
     if vdr_attached; then vdr_log "the system image is attached to a loop device: not touching it"; return 0; fi
     # 只读挂上去数里面有没有书（data/media 里的文件）。/tmp 在有的机型上是指向 /var/tmp 的链接，/proc/mounts 里写的是真实路径
     vdr_mnt=/tmp/vd-reclaim-mnt.$$; mkdir -p "$vdr_mnt" 2>/dev/null || return 0
@@ -308,7 +308,7 @@ vdr_img_leftover() {
 }
 # 留着没动的用户备份有多大（只记日志，方便看空间去哪了；这些是用户的东西，删不删由用户决定）
 vdr_kept_report() {
-    for vdr_t in "$VDR_TOP"/veradroid/backup/* "$VDR_TOP"/veradroid-user-backup-*; do   # 后一个 root-legacy
+    for vdr_t in "$VDR_TOP"/veradroid-mini/backup/* "$VDR_TOP"/veradroid-mini-user-backup-*; do
         [ -e "$vdr_t" ] || continue
         vdr_k=$(du -sk "$vdr_t" 2>/dev/null | awk '{ print $1 + 0 }')
         if [ "${vdr_k:-0}" -ge 51200 ]; then vdr_log "kept (your data, not touched): ${vdr_t##*/} $((vdr_k / 1024)) MB"; fi

@@ -481,7 +481,133 @@ wifi_restore_iface() {
     # 接口放开了，wifid 不一定跟着回来（wifi_set 0 单独写过 enable 0）：再核对一次
     wifi_wifid_heal
 }
-alive() { [ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null; }
+alive() {
+    [ -f "$1" ] || return 1
+    _al_p=$(cat "$1" 2>/dev/null)
+    case "$_al_p" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$_al_p" 2>/dev/null
+}
+# 统一原子目录锁原语（兼容 Kindle BusyBox ash，flock 仅作可选快路径不强依赖）。
+# 持有者 PID 取自 /proc/self/stat（绕开子 shell 共享父 $$ 缺陷）；过期锁通过 mv 原子接管。
+vd_lock_acquire() { # lock_dir [timeout_s=15]
+    _fn_ld=$1
+    _fn_tmo=${2:-15}
+    case "$_fn_tmo" in ''|*[!0-9]*) _fn_tmo=15 ;; esac
+    case "$_fn_ld" in */*) [ -d "${_fn_ld%/*}" ] || mkdir -p "${_fn_ld%/*}" 2>/dev/null || return 1 ;; esac
+    _fn_me=$$
+    if [ -r /proc/self/stat ]; then
+        read -r _fn_p _ < /proc/self/stat 2>/dev/null || true
+        case "$_fn_p" in ''|*[!0-9]*) ;; *) _fn_me=$_fn_p ;; esac
+    fi
+    if [ -z "${_VD_SL:-}" ]; then
+        if usleep 1000 2>/dev/null; then _VD_SL=u
+        elif sleep 0.01 2>/dev/null; then _VD_SL=f
+        else _VD_SL=s; fi
+    fi
+    _fn_steps=$((_fn_tmo * 10)); [ "$_VD_SL" = s ] && _fn_steps=$_fn_tmo
+    [ "$_fn_steps" -lt 1 ] && _fn_steps=1
+    _fn_i=0
+    while ! mkdir "$_fn_ld" 2>/dev/null; do
+        _fn_hp=$(cat "$_fn_ld/pid" 2>/dev/null)
+        _fn_stale=0
+        case "$_fn_hp" in
+            ''|*[!0-9]*)
+                _fn_mt=$(stat -c %Y "$_fn_ld" 2>/dev/null || stat -f %m "$_fn_ld" 2>/dev/null)
+                _fn_now=$(date +%s 2>/dev/null)
+                case "$_fn_mt:$_fn_now" in
+                    [0-9]*:[0-9]*) [ $((_fn_now - _fn_mt)) -ge 10 ] && _fn_stale=1 ;;
+                esac ;;
+            *)
+                if ! kill -0 "$_fn_hp" 2>/dev/null; then _fn_stale=1; fi ;;
+        esac
+        if [ "$_fn_stale" = 1 ]; then
+            _vd_uniq _fn_st
+            if mv "$_fn_ld" "${_fn_ld}.stale.${_fn_st}" 2>/dev/null; then
+                rm -rf "${_fn_ld}.stale.${_fn_st}" 2>/dev/null || true
+                continue
+            fi
+        fi
+        _fn_i=$((_fn_i + 1))
+        [ "$_fn_i" -ge "$_fn_steps" ] && return 1
+        case "$_VD_SL" in u) usleep 100000 ;; f) sleep 0.1 ;; *) sleep 1 ;; esac
+    done
+    printf '%s\n' "$_fn_me" > "$_fn_ld/pid" 2>/dev/null || { rmdir "$_fn_ld" 2>/dev/null; return 1; }
+    return 0
+}
+vd_lock_release() { # lock_dir
+    _fn_ld=$1
+    [ -n "$_fn_ld" ] || return 0
+    _fn_me=$$
+    if [ -r /proc/self/stat ]; then
+        read -r _fn_p _ < /proc/self/stat 2>/dev/null || true
+        case "$_fn_p" in ''|*[!0-9]*) ;; *) _fn_me=$_fn_p ;; esac
+    fi
+    _fn_hp=$(cat "$_fn_ld/pid" 2>/dev/null)
+    if [ -z "$_fn_hp" ] || [ "$_fn_hp" = "$_fn_me" ] || [ "$_fn_hp" = "$$" ]; then
+        rm -f "$_fn_ld/pid" 2>/dev/null
+        rmdir "$_fn_ld" 2>/dev/null || rm -rf "$_fn_ld" 2>/dev/null
+    fi
+    return 0
+}
+# 单遍原子批量更新 KEY=VALUE 文件（stdin 输入 KEY=VALUE 行，零拆词、单次 awk 重写）。
+vd_prop_batch_set() { # target_file
+    _fn_f=$1
+    [ -n "$_fn_f" ] || return 1
+    _fn_kv=$(mktemp "${_fn_f}.kv.XXXXXX" 2>/dev/null) || { _vd_uniq _fn_u; _fn_kv="${_fn_f}.kv.$_fn_u"; }
+    _fn_out="${_fn_f}.bp.$$"
+    _vd_uniq _fn_u; _fn_out="${_fn_f}.bp.$_fn_u"
+    cat > "$_fn_kv" 2>/dev/null || { rm -f "$_fn_kv"; return 1; }
+    [ -s "$_fn_kv" ] || { rm -f "$_fn_kv"; return 0; }
+    _fn_lk=0; vd_file_lock "$_fn_f" && _fn_lk=1
+    _fn_rc=1
+    if [ -f "$_fn_f" ] || : > "$_fn_f" 2>/dev/null; then
+        if awk '
+            NR == FNR {
+                sub(/\r$/, "")
+                eq = index($0, "=")
+                if (eq > 1) {
+                    k = substr($0, 1, eq - 1)
+                    if (k ~ /^[A-Za-z0-9._-]+$/) {
+                        if (!(k in want)) order[++n] = k
+                        want[k] = substr($0, eq + 1)
+                    }
+                }
+                next
+            }
+            {
+                sub(/\r$/, "")
+                eq = index($0, "=")
+                if (eq > 1) {
+                    k = substr($0, 1, eq - 1)
+                    if (k in want) {
+                        if (!(k in seen)) {
+                            print k "=" want[k]
+                            seen[k] = 1
+                        }
+                        next
+                    }
+                }
+                print
+            }
+            END {
+                for (i = 1; i <= n; i++) {
+                    k = order[i]
+                    if (!(k in seen)) print k "=" want[k]
+                }
+            }
+        ' "$_fn_kv" "$_fn_f" > "$_fn_out" 2>/dev/null && [ -s "$_fn_out" ]; then
+            if [ -f "$_fn_f" ]; then
+                _fn_perm=$(stat -c %a "$_fn_f" 2>/dev/null || true)
+                [ -n "$_fn_perm" ] && chmod "$_fn_perm" "$_fn_out" 2>/dev/null || true
+            fi
+            mv -f "$_fn_out" "$_fn_f" 2>/dev/null && _fn_rc=0
+        fi
+    fi
+    rm -f "$_fn_kv"
+    [ "$_fn_rc" = 0 ] || rm -f "$_fn_out"
+    [ "$_fn_lk" = 1 ] && vd_file_unlock "$_fn_f"
+    return $_fn_rc
+}
 # 当前（子）shell 的唯一临时后缀（写入变量 $1）：BusyBox ash / POSIX sh 的子 shell 共享父 $$，
 # 优先读 /proc/self/stat 首字段（当前子 shell 真实 PID，零 fork），无 /proc 时退化为随机字节或子进程 PID，再拼递增序号。
 _vd_uniq() { # out_var
@@ -610,7 +736,7 @@ vd_in() {
 }
 # 屏幕中间提示一行（启动 / 返回 / 错误），只在界面已暂停时用
 [ -f "$VD/boot/lib/storage.sh" ] && . "$VD/boot/lib/storage.sh"     # 系统盘大小调整 / 断电后的收尾
-[ -f "$VD/boot/lib/lock.sh" ] && . "$VD/boot/lib/lock.sh"           # 锁屏密码：屏保后上锁、USB 重置文件
+[ -f "$VD/boot/lib/netsec.sh" ] && . "$VD/boot/lib/netsec.sh"       # 严格 TLS、两级安全解包、JSON 读取与签名校验
 [ -f "$VD/boot/lib/usb.sh" ] && . "$VD/boot/lib/usb.sh"             # 插 USB 线时问要不要切换到 USB 传输（cmd usbswitch）
 [ -f "$VD/boot/lib/saver.sh" ] && . "$VD/boot/lib/saver.sh"         # 屏保挑选（桌面写的选择文件）
 case "$0" in */veradroid.sh) ST_START=1 ;; esac                    # 只有真正启动 Android 时才做“下次启动时扩容”

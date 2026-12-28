@@ -114,23 +114,20 @@ kindle_home() {
     [ -n "${FW_HOME_MAX:-}" ] && max=$FW_HOME_MAX
     i=0
     if [ -f /etc/upstart/kppmainapp.conf ]; then
-        until lipc-probe com.lab126.KPPMainApp 2>/dev/null | grep -qw go || [ $i -ge $max ]; do sleep 2; i=$((i + 1)); done
+        until vd_timeout 5 lipc-probe com.lab126.KPPMainApp 2>/dev/null | grep -qw go || [ $i -ge $max ]; do sleep 2; i=$((i + 1)); done
     else
         # 5.16 以前的固件（PW2 5.12、Voyage 5.13）没有 KPPMainApp，书库是 Java 框架里的 booklet：等框架报“已启动”。
-        # 以前在这里干等 KPPMainApp，每次返回 Kindle 都白等满 1 / 3 分钟（pw2-5122 模拟器）。
-        until [ "$(lipc-get-prop com.lab126.kaf frameworkStarted 2>/dev/null)" = 1 ] || [ $i -ge $max ]; do sleep 2; i=$((i + 1)); done
+        until [ "$(vd_timeout 5 lipc-get-prop com.lab126.kaf frameworkStarted 2>/dev/null)" = 1 ] || [ $i -ge $max ]; do sleep 2; i=$((i + 1)); done
     fi
     t "fw: kindle home after $((i * 2))s"
     if [ -f /etc/upstart/kppmainapp.conf ]; then
         [ -n "$NOFW" ] && sleep 2
-        lipc-set-prop com.lab126.appmgrd start "app://com.lab126.KPPMainApp?view=KPP_HOME" 2>/dev/null || true
-        # KPW4 5.18.1 cold-start guard: KPPMainApp may register on LIPC slightly before its home view is painted,
-        # leaving a blank white screen after force-exit. Re-nudge KPP_HOME + full e-ink refresh once after 3s.
+        vd_timeout 5 lipc-set-prop com.lab126.appmgrd start "app://com.lab126.KPPMainApp?view=KPP_HOME" 2>/dev/null || true
         if [ -n "$NOFW" ]; then
-            ( sleep 3; lipc-set-prop com.lab126.appmgrd start "app://com.lab126.KPPMainApp?view=KPP_HOME" >/dev/null 2>&1 || true; sleep 1; [ -x "$FBINK" ] && "$FBINK" -q -s >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+            ( sleep 3; vd_timeout 5 lipc-set-prop com.lab126.appmgrd start "app://com.lab126.KPPMainApp?view=KPP_HOME" >/dev/null 2>&1 || true; sleep 1; [ -x "$FBINK" ] && "$FBINK" -q -s >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
         fi
     else
-        lipc-set-prop com.lab126.appmgrd start "app://com.lab126.booklet.home" 2>/dev/null || true
+        vd_timeout 5 lipc-set-prop com.lab126.appmgrd start "app://com.lab126.booklet.home" 2>/dev/null || true
     fi
 }
 
@@ -172,8 +169,15 @@ fw_rlog() {
 #   - 框架进程在、FW_COLD_RESTART 秒（默认 300，256 MB 机型 420）还没加载完：restart framework 一次（Kindle 自己崩溃重启也是这么做的）；
 #   - 总共 FW_COLD_MAX 秒（默认 600，256 MB 机型 720）还没好：放弃，画面上请用户长按电源键重启，返回 1。
 # 书库程序 / 主页是 Kindle 自己起、自己画的：走到第 3 步（5.16 以前的固件第 2 步）以后就不再往屏幕上画东西，免得画到主页上。
+fw_now_s() {
+    _fn_u=
+    [ -r /proc/uptime ] && read -r _fn_u _ < /proc/uptime 2>/dev/null || true
+    _fn_u=${_fn_u%%.*}
+    case "$_fn_u" in ''|*[!0-9]*) _fn_u=$(date +%s 2>/dev/null || echo 0) ;; esac
+    printf '%s\n' "$_fn_u"
+}
 fw_cold_wait() {
-    fcw_t0=$(date +%s); fcw_ph=0; fcw_pt=$fcw_t0; fcw_rs=; fcw_st=; fcw_kst=; fcw_kpp=; fcw_drawn=1
+    fcw_t0=$(fw_now_s); fcw_ph=0; fcw_pt=$fcw_t0; fcw_rs=; fcw_st=; fcw_kst=; fcw_kpp=; fcw_drawn=1
     [ -f /etc/upstart/kppmainapp.conf ] && fcw_kpp=1
     # 256 MB 的机型（KT2 / PW2）冷启动本来就慢，自救和放弃都晚一些
     if [ "$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)" -lt 350000 ] 2>/dev/null; then fcw_max=${FW_COLD_MAX:-720}; fcw_rsat=${FW_COLD_RESTART:-420}
@@ -182,13 +186,13 @@ fw_cold_wait() {
     VP_CMIN=10; VP_MIN=10
     fw_rlog "return to kindle: framework cold start begins (mem avail $(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null) MB, load $(cut -d' ' -f1-3 /proc/loadavg))"
     while :; do
-        fcw_now=$(date +%s); fcw_e=$((fcw_now - fcw_t0))
+        fcw_now=$(fw_now_s); fcw_e=$((fcw_now - fcw_t0))
         fcw_p=1
         pidof cvm >/dev/null 2>&1 && fcw_p=2
-        [ "$(lipc-get-prop com.lab126.kaf frameworkStarted 2>/dev/null)" = 1 ] && fcw_p=3
+        [ "$(vd_timeout 5 lipc-get-prop com.lab126.kaf frameworkStarted 2>/dev/null)" = 1 ] && fcw_p=3
         if [ -n "$fcw_kpp" ]; then
-            initctl status kppmainapp 2>/dev/null | grep -q "start/" && fcw_p=4
-            [ $fcw_p -ge 4 ] && lipc-probe com.lab126.KPPMainApp 2>/dev/null | grep -qw go && fcw_p=5
+            vd_timeout 5 initctl status kppmainapp 2>/dev/null | grep -q "start/" && fcw_p=4
+            [ $fcw_p -ge 4 ] && vd_timeout 5 lipc-probe com.lab126.KPPMainApp 2>/dev/null | grep -qw go && fcw_p=5
         elif [ $fcw_p -ge 3 ]; then fcw_p=5; fi
         if [ $fcw_p -gt $fcw_ph ]; then
             fcw_ph=$fcw_p; fcw_pt=$fcw_now
@@ -367,7 +371,7 @@ framework_stop() {
                 fw_stop_kpp
             fi ;;
     esac
-    lipc-set-prop com.lab126.pillow disableEnablePillow disable 2>/dev/null
+    vd_timeout 5 lipc-set-prop com.lab126.pillow disableEnablePillow disable 2>/dev/null || true
     killall -STOP awesome volumd 2>/dev/null
     t "fw: pillow off, awesome stopped"
     DISPLAY=:0 xinput disable kindle-input-pt 2>/dev/null
@@ -397,7 +401,7 @@ framework_stop() {
             i=0; ok=
             while [ $i -lt 12 ]; do
                 _vp=$(cat $W/vdkaf.pid 2>/dev/null)
-                [ "$(lipc-get-prop com.lab126.kaf frameworkStarted 2>/dev/null)" = 1 ] && [ -n "$_vp" ] && kill -0 "$_vp" 2>/dev/null && { ok=1; break; }
+                [ "$(vd_timeout 5 lipc-get-prop com.lab126.kaf frameworkStarted 2>/dev/null)" = 1 ] && [ -n "$_vp" ] && kill -0 "$_vp" 2>/dev/null && { ok=1; break; }
                 [ -f $FWD/abort ] && { ok=abort; break; }
                 sleep 1; i=$((i + 1))
             done
@@ -447,24 +451,24 @@ fw_clear_restart_counters() {
 # （例：KPPMainAppV2_25595_058-juno_1905_sangria_bellatrix4-479431_crash_Nov_15_19.22.27_2026.tgz）。
 # 用户自己名字里带 “_crash_” 的书 / 笔记（my_crash_course.txt）绝不碰：挪走后这里只留 6 份，旧的会被删。
 fw_is_crash_dump() { # basename
-    echo "$1" | grep -qE '^[A-Za-z][A-Za-z0-9.-]*_[0-9]+_[^/]*_crash_[A-Z][a-z][a-z]_[0-9]{1,2}_[0-9]{2}\.[0-9]{2}\.[0-9]{2}_[0-9]{4}\.(tgz|txt|mbp1|sdr)$'
+    printf '%s\n' "$1" | grep -qE '^[A-Za-z][A-Za-z0-9.-]*_[0-9]+_[^/]*_crash_[A-Z][a-z][a-z]_[0-9]{1,2}_[0-9]{2}\.[0-9]{2}\.[0-9]{2}_[0-9]{4}\.(tgz|txt|mbp1|sdr)$'
 }
 fw_tidy_crash() {
-    D=/mnt/base-us/documents; K=/mnt/base-us/veradroid-mini/kindle-crash; n=0
-    for f in $D/*_crash_*.tgz $D/*_crash_*.txt $D/*_crash_*.mbp1; do
-        [ -f "$f" ] || continue
-        fw_is_crash_dump "${f##*/}" || continue
-        mkdir -p $K 2>/dev/null || return 0
-        mv -f "$f" $K/ 2>/dev/null && n=$((n + 1))
-        b=${f%.*}; [ -d "$b.sdr" ] && rm -rf "$b.sdr"
+    _fn_d=/mnt/base-us/documents; _fn_k=/mnt/base-us/veradroid-mini/kindle-crash; _fn_n=0
+    for _fn_f in "$_fn_d"/*_crash_*.tgz "$_fn_d"/*_crash_*.txt "$_fn_d"/*_crash_*.mbp1; do
+        [ -f "$_fn_f" ] || continue
+        fw_is_crash_dump "${_fn_f##*/}" || continue
+        mkdir -p "$_fn_k" 2>/dev/null || return 0
+        mv -f "$_fn_f" "$_fn_k/" 2>/dev/null && _fn_n=$((_fn_n + 1))
+        _fn_b=${_fn_f%.*}; [ -d "$_fn_b.sdr" ] && rm -rf "$_fn_b.sdr"
     done
-    for s in $D/*_crash_*.sdr; do
-        [ -d "$s" ] || continue; fw_is_crash_dump "${s##*/}" || continue; b=${s%.sdr}
-        [ -e "$b.tgz" ] || [ -e "$b.txt" ] || [ -e "$b.mbp1" ] || rm -rf "$s"
+    for _fn_s in "$_fn_d"/*_crash_*.sdr; do
+        [ -d "$_fn_s" ] || continue; fw_is_crash_dump "${_fn_s##*/}" || continue; _fn_b=${_fn_s%.sdr}
+        [ -e "$_fn_b.tgz" ] || [ -e "$_fn_b.txt" ] || [ -e "$_fn_b.mbp1" ] || rm -rf "$_fn_s"
     done
-    [ -d $K ] && ls -t $K 2>/dev/null | tail -n +7 | while read -r x; do rm -f "$K/$x"; done
+    [ -d "$_fn_k" ] && ls -t "$_fn_k" 2>/dev/null | tail -n +7 | while IFS= read -r _fn_x; do [ -n "$_fn_x" ] && rm -f "$_fn_k/$_fn_x"; done
     # 书库里已经有它们的条目：挪走以后让索引服务整库重扫一次，不然书库里留着打不开的空条目
-    [ $n -gt 0 ] && { t "fw: moved $n Kindle crash file(s) out of documents to $K"; lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null; }
+    [ "$_fn_n" -gt 0 ] && { t "fw: moved $_fn_n Kindle crash file(s) out of documents to $_fn_k"; vd_timeout 5 lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null || true; }
     return 0
 }
 
@@ -483,9 +487,10 @@ repair_entry_sync() {
         fi
         _lv=$(sed -n 's/^# VD_REPAIR_REV=\([0-9]\{1,12\}\).*/\1/p' "$_rf" 2>/dev/null | head -n 1)
         [ "${_lv:-0}" -ge "$_rv" ] 2>/dev/null && continue
-        cp -f "$_rs" "$_rf.tmp.$$" 2>/dev/null && sh -n "$_rf.tmp.$$" 2>/dev/null && chmod 755 "$_rf.tmp.$$" 2>/dev/null \
-            && mv -f "$_rf.tmp.$$" "$_rf" 2>/dev/null && t "repair: refreshed $_rf (rev ${_lv:-none} -> $_rv)"
-        rm -f "$_rf.tmp.$$" 2>/dev/null
+        if type _vd_uniq >/dev/null 2>&1; then _vd_uniq _fn_ru; else _fn_ru="$$"; fi
+        cp -f "$_rs" "$_rf.tmp.$_fn_ru" 2>/dev/null && sh -n "$_rf.tmp.$_fn_ru" 2>/dev/null && chmod 755 "$_rf.tmp.$_fn_ru" 2>/dev/null \
+            && mv -f "$_rf.tmp.$_fn_ru" "$_rf" 2>/dev/null && t "repair: refreshed $_rf (rev ${_lv:-none} -> $_rv)"
+        rm -f "$_rf.tmp.$_fn_ru" 2>/dev/null
     done
     return 0
 }
@@ -497,7 +502,9 @@ launcher_ensure() {
         [ -d "$_ldir" ] || continue
         _lf="$_ldir/VeraDroid-Mini.sh"
         if [ ! -f "$_lf" ] && [ -f "$VD/entries/VeraDroid-Mini.sh" ]; then
-            cp -f "$VD/entries/VeraDroid-Mini.sh" "$_lf.tmp.$$" 2>/dev/null && chmod 755 "$_lf.tmp.$$" 2>/dev/null && mv -f "$_lf.tmp.$$" "$_lf" 2>/dev/null && t "launcher: Mini library entry file restored at $_lf"
+            if type _vd_uniq >/dev/null 2>&1; then _vd_uniq _fn_lu; else _fn_lu="$$"; fi
+            cp -f "$VD/entries/VeraDroid-Mini.sh" "$_lf.tmp.$_fn_lu" 2>/dev/null && chmod 755 "$_lf.tmp.$_fn_lu" 2>/dev/null && mv -f "$_lf.tmp.$_fn_lu" "$_lf" 2>/dev/null && t "launcher: Mini library entry file restored at $_lf"
+            rm -f "$_lf.tmp.$_fn_lu" 2>/dev/null
         fi
     done
     [ -d /mnt/us/documents ] || return 0
@@ -506,29 +513,27 @@ launcher_ensure() {
         [ -f "$VD/entries/VeraDroid-Mini.sh" ] || return 0
         cp -f "$VD/entries/VeraDroid-Mini.sh" "$L" 2>/dev/null && chmod 755 "$L" 2>/dev/null && t "launcher: Mini library entry file restored" || return 0
     elif command -v sqlite3 >/dev/null 2>&1 && [ -f /var/local/cc.db ]; then
-        n=$(sqlite3 /var/local/cc.db "select count(*) from Entries where p_location='$L'" 2>/dev/null)
+        n=$(vd_timeout 5 sqlite3 -readonly -cmd '.timeout 2000' /var/local/cc.db "select count(*) from Entries where p_location='$L'" 2>/dev/null)
         if [ -n "$n" ] && [ "$n" -gt 0 ] 2>/dev/null; then
             # 书库按“最近”排：Mini 启动入口要排在 Mini 卸载/排障入口前面（绝不触碰完整版 VeraDroid 入口）
-            la=$(sqlite3 /var/local/cc.db "select max(p_lastAccess) from Entries where p_location='$L'" 2>/dev/null)
-            lo=$(sqlite3 /var/local/cc.db "select max(p_lastAccess) from Entries where p_location like '/mnt/us/documents/VeraDroid-Mini-%.sh'" 2>/dev/null)
+            la=$(vd_timeout 5 sqlite3 -readonly -cmd '.timeout 2000' /var/local/cc.db "select max(p_lastAccess) from Entries where p_location='$L'" 2>/dev/null)
+            lo=$(vd_timeout 5 sqlite3 -readonly -cmd '.timeout 2000' /var/local/cc.db "select max(p_lastAccess) from Entries where p_location like '/mnt/us/documents/VeraDroid-Mini-%.sh'" 2>/dev/null)
             if [ -n "$la" ] && [ -n "$lo" ] && [ "$la" -le "$lo" ] 2>/dev/null; then
                 touch "$L" 2>/dev/null
-                lipc-set-prop com.lab126.scanner reScanFile "$L" 2>/dev/null && t "launcher: Mini start entry was below other Mini entries in the library, indexed it again"
+                vd_timeout 5 lipc-set-prop com.lab126.scanner reScanFile "$L" 2>/dev/null && t "launcher: Mini start entry was below other Mini entries in the library, indexed it again"
                 return 0
             fi
-            # 已经在书库里。封面：索引服务从脚本头的 "# Icon:" 解出 <文件>.sdr/icon.png；没有这张图时书库显示成普通文档的样子。
-            # 每个固件版本只补扫一次（有的越狱环境不解图标，不要每次返回都重扫）。
             [ -f "$L.sdr/icon.png" ] && return 0
             fwv=$(head -1 /etc/prettyversion.txt 2>/dev/null)
             [ "$(cat $SYS/launcher-icon.tried 2>/dev/null)" = "$fwv" ] && return 0
             echo "$fwv" > $SYS/launcher-icon.tried 2>/dev/null
-            lipc-set-prop com.lab126.scanner reScanFile "$L" 2>/dev/null && t "launcher: entry has no cover image, asked the scanner to index it again"
+            vd_timeout 5 lipc-set-prop com.lab126.scanner reScanFile "$L" 2>/dev/null && t "launcher: entry has no cover image, asked the scanner to index it again"
             return 0
         fi
     else
         return 0
     fi
-    lipc-set-prop com.lab126.scanner reScanFile "$L" 2>/dev/null && t "launcher: asked the scanner to index the library entry"
+    vd_timeout 5 lipc-set-prop com.lab126.scanner reScanFile "$L" 2>/dev/null && t "launcher: asked the scanner to index the library entry"
 }
 
 # Kindle 自己的 /etc/upstart/chroot.conf（浏览器用的 chroot）每次 framework_ready 都把 /lib、/proc、/dev、/usr/bin/chromium、
@@ -552,11 +557,11 @@ fw_chroot_dedupe() {
 fw_wait_ready() {
     i=0; max=${FW_READY_MAX:-180}
     while [ $i -lt $max ]; do
-        if lipc-get-prop com.lab126.amazonRegistrationService isRegistered >/dev/null 2>&1 && ! initctl status framework_setup 2>/dev/null | grep -q "start/"; then
+        if vd_timeout 5 lipc-get-prop com.lab126.amazonRegistrationService isRegistered >/dev/null 2>&1 && ! vd_timeout 5 initctl status framework_setup 2>/dev/null | grep -q "start/"; then
             if [ -f /etc/upstart/kppmainapp.conf ]; then
-                j=0; while [ $j -lt 10 ] && ! initctl status kppmainapp 2>/dev/null | grep -q "start/"; do usleep 200000; j=$((j + 1)); done
+                j=0; while [ $j -lt 10 ] && ! vd_timeout 5 initctl status kppmainapp 2>/dev/null | grep -q "start/"; do usleep 200000; j=$((j + 1)); done
             fi
-            t "fw: framework ready after ${i}s (registration service answers: $(lipc-get-prop com.lab126.amazonRegistrationService isRegistered 2>/dev/null))"
+            t "fw: framework ready after ${i}s (registration service answers: $(vd_timeout 5 lipc-get-prop com.lab126.amazonRegistrationService isRegistered 2>/dev/null))"
             return 0
         fi
         sleep 1; i=$((i + 1))
@@ -568,14 +573,21 @@ fw_wait_ready() {
 framework_start() {
     pm_pending_guard
     framework_paused || { t "kindle ui not paused"; return 0; }
-    FW_T0=$(date +%s)
-    # 后台停服务还没做完：叫它别再往下做，等它收尾；最多 20 秒，过了就把那一段杀掉再往下（同 host/k49）
+    FW_T0=$(fw_now_s)
+    # 后台停服务还没做完：叫它别再往下做，等它收尾；最多 20 秒，过了就把那一段及其子进程树杀掉再往下
     if [ ! -f $FWD/stopdone ] && [ -f $FWD/stopper ]; then
         touch $FWD/abort
         i=0; while [ ! -f $FWD/stopdone ] && [ $i -lt 100 ]; do usleep 200000; i=$((i + 1)); done
         if [ -f $FWD/stopdone ]; then t "fw: early return: background service stop wound up after $((i * 200)) ms" >> $LOG 2>/dev/null
         else
-            sp=$(cat $FWD/stopper 2>/dev/null); [ -n "$sp" ] && kill "$sp" 2>/dev/null
+            sp=$(cat $FWD/stopper 2>/dev/null)
+            if [ -n "$sp" ]; then
+                for _fc in $(pgrep -P "$sp" 2>/dev/null); do
+                    for _fgc in $(pgrep -P "$_fc" 2>/dev/null); do kill "$_fgc" 2>/dev/null || true; done
+                    kill "$_fc" 2>/dev/null || true
+                done
+                kill "$sp" 2>/dev/null || true
+            fi
             t "fw: early return: background service stop still busy after 20 s: ended it" >> $LOG 2>/dev/null
         fi
     fi
@@ -595,11 +607,11 @@ framework_start() {
         rm -f /var/run/upstart/mtp.restarts /var/local/upstart/mtp.restarts 2>/dev/null
         start mtp >/dev/null 2>&1
         # 登记好了没有：lipc-get-prop 返回 3（lipcErrNoSuchSource）= 这个名字还没人登记；别的返回值（包括“没有这个属性”）都说明服务在了
-        i=0; while [ $i -lt 15 ]; do lipc-get-prop com.lab126.mtp isMtpStarted >/dev/null 2>&1; [ $? = 3 ] || break; usleep 200000; i=$((i + 1)); done
+        i=0; while [ $i -lt 15 ]; do vd_timeout 5 lipc-get-prop com.lab126.mtp isMtpStarted >/dev/null 2>&1; [ $? = 3 ] || break; usleep 200000; i=$((i + 1)); done
         t "fw: mtp back before volumd (waited $((i * 200)) ms)"
     fi
     killall -CONT volumd 2>/dev/null
-    lipc-set-prop com.lab126.pillow disableEnablePillow enable 2>/dev/null
+    vd_timeout 5 lipc-set-prop com.lab126.pillow disableEnablePillow enable 2>/dev/null || true
     # Restart scanner/stored before asking the home app to draw. If KPP_HOME is
     # opened first, its cached book list can be shown and KUAL/KOReader launcher
     # entries look missing until the next reboot.
@@ -652,7 +664,9 @@ framework_start() {
     dm0=$(cat $W/docs.mtime 2>/dev/null); dm1=$(stat -c %Y /mnt/base-us/documents 2>/dev/null); rm -f $W/docs.mtime
     # 框架冷启动（stop 模式）约一分钟后 framework_ready 才触发 chroot.conf：脱离 stop.sh 进程与文件描述符后再延迟去重，防止 2 分钟内插 USB 报 EBUSY
     if [ -n "$NOFW" ]; then
-        ( cd / && setsid sh -c 'sleep 120; i=0; while [ $i -lt 50 ] && initctl status chroot 2>/dev/null | grep -q "start/"; do usleep 200000; i=$((i + 1)); done; for m in $(awk "\$2 ~ \"^/var/tmp/chroot/\" {print \$2}" /proc/mounts | sort | uniq -d); do awk -v d="$m/" "index(\$2, d) == 1 { f = 1 } END { exit !f }" /proc/mounts && continue; c=$(awk -v m="$m" "\$2 == m" /proc/mounts | wc -l); while [ "$c" -gt 1 ]; do umount -l "$m" 2>/dev/null || break; c=$((c - 1)); done; done' </dev/null >/dev/null 2>&1 & )
+        _fn_ss=
+        command -v setsid >/dev/null 2>&1 && _fn_ss=setsid
+        ( cd / && $_fn_ss sh -c 'sleep 120; i=0; while [ $i -lt 50 ] && initctl status chroot 2>/dev/null | grep -q "start/"; do usleep 200000; i=$((i + 1)); done; for m in $(awk "\$2 ~ \"^/var/tmp/chroot/\" {print \$2}" /proc/mounts | sort | uniq -d); do awk -v d="$m/" "index(\$2, d) == 1 { f = 1 } END { exit !f }" /proc/mounts && continue; c=$(awk -v m="$m" "\$2 == m" /proc/mounts | wc -l); while [ "$c" -gt 1 ]; do umount -l "$m" 2>/dev/null || break; c=$((c - 1)); done; done' </dev/null >/dev/null 2>&1 & )
     fi
     # Synchronously ensure VeraDroid-Mini.sh exists on user store before handing back to Kindle UI
     launcher_ensure 2>/dev/null || true
@@ -660,7 +674,9 @@ framework_start() {
         rm -f $W/usb.switched
         t "fw: usb switch active, skipping delayed post-resume tasks"
     else
-        ( cd / && setsid sh -c 'sleep 10; [ -f "$1/usb.switched" ] && exit 0; [ -d /mnt/base-us/documents ] || exit 0; W=$1; VD=$2; SYS=$3; dm0=$4; dm1=$5; t() { echo "[$(date +%H:%M:%S)] $*" >> "$W/fw-after.log" 2>/dev/null; }; [ -f "$VD/boot/lib/framework.sh" ] && . "$VD/boot/lib/framework.sh" && { launcher_ensure; fw_tidy_crash; }; if type fw_docs_rescan >/dev/null 2>&1; then fw_docs_rescan "$W" "$dm0" "$dm1"; elif [ -n "$dm0" ] && [ -n "$dm1" ] && [ "$dm0" != "$dm1" ]; then lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null; fi' _ "$W" "$VD" "$SYS" "$dm0" "$dm1" </dev/null >/dev/null 2>&1 & )
+        _fn_ss=
+        command -v setsid >/dev/null 2>&1 && _fn_ss=setsid
+        ( cd / && $_fn_ss sh -c 'sleep 10; [ -f "$1/usb.switched" ] && exit 0; [ -d /mnt/base-us/documents ] || exit 0; W=$1; VD=$2; SYS=$3; dm0=$4; dm1=$5; t() { echo "[$(date +%H:%M:%S)] $*" >> "$W/fw-after.log" 2>/dev/null; }; [ -f "$VD/boot/lib/framework.sh" ] && . "$VD/boot/lib/framework.sh" && { launcher_ensure; fw_tidy_crash; }; if type fw_docs_rescan >/dev/null 2>&1; then fw_docs_rescan "$W" "$dm0" "$dm1"; elif [ -n "$dm0" ] && [ -n "$dm1" ] && [ "$dm0" != "$dm1" ]; then lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null; fi' _ "$W" "$VD" "$SYS" "$dm0" "$dm1" </dev/null >/dev/null 2>&1 & )
     fi
     t "kindle ui resumed"
 }

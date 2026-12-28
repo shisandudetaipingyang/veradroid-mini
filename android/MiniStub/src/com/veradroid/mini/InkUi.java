@@ -57,7 +57,7 @@ final class InkUi {
             to.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, dp(c, 72));
             to.show();
         } catch (Throwable e) {
-            Toast.makeText(c, msg, longer ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
+            Toast.makeText(c.getApplicationContext(), msg, longer ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -81,7 +81,7 @@ final class InkUi {
         Builder positive(String s, Runnable r) { positive = s; posAction = r; return this; }
 
         Dialog show() {
-            if (a == null || a.isFinishing()) return null;
+            if (a == null || a.isFinishing() || a.isDestroyed()) return null;
             final Dialog d = new Dialog(a);
             d.requestWindowFeature(Window.FEATURE_NO_TITLE);
             LinearLayout root = new LinearLayout(a);

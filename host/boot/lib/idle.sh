@@ -9,19 +9,21 @@ idle_vinput_args() {
 }
 idle_net_bytes() {
     _inb_p=; read -r _inb_p < $W/pid 2>/dev/null || { echo 0; return 0; }
-    _inb_s=0
     [ -r "/proc/$_inb_p/net/dev" ] || { echo 0; return 0; }
-    while IFS= read -r _inb_l; do
-        case "$_inb_l" in
-            *:*)
-                _inb_if=${_inb_l%%:*}
-                case "$_inb_if" in *lo) continue ;; esac
-                set -- ${_inb_l#*:}
-                case "$1$9" in ''|*[!0-9]*) continue ;; esac
-                _inb_s=$((_inb_s + $1 + $9)) ;;
-        esac
-    done < "/proc/$_inb_p/net/dev"
-    echo "$_inb_s"
+    awk -F'[:[:space:]]+' '
+        /:$/ { next }
+        NF >= 11 {
+            iface = $1; if (iface == "") iface = $2
+            if (iface ~ /lo$/) next
+            # Fields after ":" -> rx_bytes is 1st, tx_bytes is 9th
+            split($0, a, ":")
+            if (length(a) < 2) next
+            split(a[2], b, /[[:space:]]+/)
+            off = (b[1] == "" ? 1 : 0)
+            s += b[1 + off] + b[9 + off]
+        }
+        END { printf "%.0f\n", s + 0 }
+    ' "/proc/$_inb_p/net/dev" 2>/dev/null || echo 0
 }
 idle_mtime() { stat -c %Y "$1" 2>/dev/null || echo 0; }
 idle_wd_hold() {
@@ -57,6 +59,11 @@ idle_freeze() {
         return 1
     fi
     net_pause
+    # Re-check idlefz after net_pause to close touch-thaw vs net_pause race (prevent permanently frozen slirp4netns).
+    if [ ! -f $W/idlefz ]; then
+        net_resume
+        return 0
+    fi
     type wifi_ps_set >/dev/null 2>&1 && wifi_ps_set on 2>/dev/null || true
     _in_c=0; read -r _in_c < $W/idle.n 2>/dev/null || true
     case "$_in_c" in ''|*[!0-9]*) _in_c=0 ;; esac
@@ -79,16 +86,14 @@ idle_tick() {
         [ "$(freezer_state)" = FROZEN ] || { rm -f $W/idlefz; return 0; }
         wk=${IDLE_WAKE:-120}; case "$wk" in ''|*[!0-9]*) wk=120 ;; esac
         _ift=0; [ -r $W/idlefz.t ] && read -r _ift < $W/idlefz.t 2>/dev/null || true
-        if [ "$n" = 0 ] || ! alive $W/input.pid || [ -f $W/fwd.id ] || [ -f $W/adbfwd.id ] || [ -f /tmp/mini-ota.lock ] || [ -f $W/mini-update.lock ] || pidof dex2oat >/dev/null 2>&1 || { [ -f $W/dl.active ] && [ $((now - $(idle_mtime $W/dl.active))) -lt 35 ]; } || { alive $W/bt.pid && { [ -s $W/bt.state ] || { type bt_input_present >/dev/null 2>&1 && bt_input_present; }; }; } || [ $((now - ${_ift:-0})) -ge "$wk" ]; then
+        if [ "$n" = 0 ] || ! alive $W/input.pid || [ -f $W/fwd.id ] || [ -f $W/adbfwd.id ] || [ -f /tmp/mini-upd.lock ] || [ -d /tmp/mini-upd.lock ] || [ -f $W/mini-update.lock ] || [ -d $W/mini-update.lock ] || pidof dex2oat >/dev/null 2>&1 || { [ -f $W/dl.active ] && [ $((now - $(idle_mtime $W/dl.active))) -lt 35 ]; } || { alive $W/bt.pid && { [ -s $W/bt.state ] || { type bt_input_present >/dev/null 2>&1 && bt_input_present; }; }; } || [ $((now - ${_ift:-0})) -ge "$wk" ]; then
             idle_unfreeze; echo $now > $W/idle.woke
         fi
         return 0
     fi
     if [ -d $FZ/wd ] && [ "$(freezer_state)" = THAWED ]; then
-        tw=$(idle_mtime $X/lasttouch)
         wo=0; [ -r $W/idle.woke ] && read -r wo < $W/idle.woke 2>/dev/null || true
-        [ "${wo:-0}" -gt "$tw" ] && tw=$wo
-        [ $((now - tw)) -ge 4 ] && wd_release
+        [ $((now - ${wo:-0})) -ge 4 ] && wd_release
     fi
     [ "$n" -gt 0 ] || return 0
     [ -f $W/booted ] || return 0
@@ -97,8 +102,10 @@ idle_tick() {
     alive $W/input.pid || return 0
     [ -f $W/fwd.id ] && return 0
     [ -f $W/adbfwd.id ] && return 0
-    [ -f /tmp/mini-ota.lock ] && return 0
+    [ -f /tmp/mini-upd.lock ] && return 0
+    [ -d /tmp/mini-upd.lock ] && return 0
     [ -f $W/mini-update.lock ] && return 0
+    [ -d $W/mini-update.lock ] && return 0
     pidof dex2oat >/dev/null 2>&1 && return 0
     [ -f $W/dl.active ] && [ $((now - $(idle_mtime $W/dl.active))) -lt 35 ] && return 0
     # SINGLE_APP_AUDIO=1 merely keeps audioserver alive so WeRead won't deadlock; only block idle freeze when audio is actually active.

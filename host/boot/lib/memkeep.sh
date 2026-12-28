@@ -243,6 +243,7 @@ bg_freeze_sweep() {
             # 先更新记录再 SIGSTOP，防止刚 STOP 未落盘时应用切回前台导致 bg_thaw 漏解冻
             echo "$bf_p" >> "$W/memfg.frozen"
             if ! kill -STOP $bf_pids 2>/dev/null; then
+                kill -CONT $bf_pids 2>/dev/null || true
                 awk -v p="$bf_p" '$0 != p' "$W/memfg.frozen" > "$W/memfg.frozen.tmp.$_bfp" 2>/dev/null && mv -f "$W/memfg.frozen.tmp.$_bfp" "$W/memfg.frozen"
                 continue
             fi
@@ -359,7 +360,7 @@ boot_block_apply() {
     bb_l=$SYS/bootblock.list
     if [ "${BOOT_BLOCK:-1}" != 1 ]; then
         [ -s $bb_l ] || return 0
-        while read -r bb_c; do adb_sh "pm enable $bb_c" >/dev/null 2>&1; done < $bb_l
+        while read -r bb_c; do adb_sh "pm enable '$bb_c'" >/dev/null 2>&1; done < $bb_l
         t "bootblock: re-enabled $(wc -l < $bb_l) boot receivers (BOOT_BLOCK=${BOOT_BLOCK})"; rm -f $bb_l
         return 0
     fi
@@ -371,14 +372,14 @@ boot_block_apply() {
         printf '%s\n' "$bb_3" | grep -qx "$bb_p" || continue
         # 用户后来放进 BOOT_ALLOW 的：之前关掉的恢复
         if boot_block_allowed "$bb_p"; then
-            grep -qxF "$bb_c" $bb_l && adb_sh "pm enable $bb_c" >/dev/null 2>&1 && { grep -vxF "$bb_c" $bb_l > $bb_l.tmp; mv -f $bb_l.tmp $bb_l; t "bootblock: $bb_c allowed again"; }
+            grep -qxF "$bb_c" $bb_l && adb_sh "pm enable '$bb_c'" >/dev/null 2>&1 && { grep -vxF "$bb_c" $bb_l > $bb_l.tmp; mv -f $bb_l.tmp $bb_l; t "bootblock: $bb_c allowed again"; }
             continue
         fi
         # 已经是关着的（应用自己关的，比如 WorkManager 没活时的 RescheduleReceiver）：不碰、不记，恢复时才不会把它打开
         bb_cls=${bb_c#*/}; case "$bb_cls" in .*) bb_cls=$bb_p$bb_cls ;; esac
         grep -qxF "$bb_c" $bb_l || ! boot_comp_disabled "$bb_p" "$bb_cls" || continue
         # 每次开机都重新关一遍（WorkManager 之类会在运行时自己把接收器打开）；记录不重复
-        adb_sh "pm disable $bb_c" 2>/dev/null | grep -q 'new state: disabled' || continue
+        adb_sh "pm disable '$bb_c'" 2>/dev/null | grep -q 'new state: disabled' || continue
         grep -qxF "$bb_c" $bb_l || { echo "$bb_c" >> $bb_l; bb_n=$((bb_n + 1)); }
     done
     t "bootblock: $(wc -l < $bb_l) third-party boot receivers off ($bb_n new)"
@@ -402,15 +403,15 @@ wifi_idle_tick() {
     [ -f $W/dl.active ] && [ $(( $(date +%s) - $(stat -c %Y $W/dl.active 2>/dev/null || echo 0) )) -lt 35 ] && { rm -f $W/wifi.idle; return 0; }   # 下载进行中不关 Wi-Fi
     wi_d=$(wifi_dev); wi_now=$(cut -d. -f1 /proc/uptime)
     [ -d /sys/class/net/$wi_d ] || return 0
-    wi_b=$(( $(cat /sys/class/net/$wi_d/statistics/rx_bytes 2>/dev/null || echo 0) + $(cat /sys/class/net/$wi_d/statistics/tx_bytes 2>/dev/null || echo 0) ))
+    wi_b=$(awk -v rx="$(cat /sys/class/net/$wi_d/statistics/rx_bytes 2>/dev/null || echo 0)" \
+               -v tx="$(cat /sys/class/net/$wi_d/statistics/tx_bytes 2>/dev/null || echo 0)" \
+               'BEGIN { printf "%.0f\n", rx + tx }')
     set -- $(cat $W/wifi.idle 2>/dev/null)        # 上次采样时间 字节数 开始空闲的时间
     if [ -z "$1" ]; then echo "$wi_now $wi_b $wi_now" > $W/wifi.idle; return 0; fi
     wi_dt=$((wi_now - $1)); wi_since=$3
-    if [ "$wi_b" -lt "$2" ] 2>/dev/null; then
-        wi_since=$wi_now
-    elif [ $wi_dt -gt 0 ] && [ $(( (wi_b - $2) / wi_dt )) -ge ${WIFI_IDLE_BPS:-512} ]; then
-        wi_since=$wi_now
-    fi
+    _wi_fast=$(awk -v cur="$wi_b" -v prev="$2" -v dt="$wi_dt" -v bps="${WIFI_IDLE_BPS:-512}" \
+        'BEGIN { if (cur < prev) print 1; else if (dt > 0 && (cur - prev) / dt >= bps) print 1; else print 0 }')
+    [ "$_wi_fast" = 1 ] && wi_since=$wi_now
     echo "$wi_now $wi_b $wi_since" > $W/wifi.idle
     # 人还在用（这段时间里碰过屏幕，比如一直在翻页看书）：网络再闲也不关，免得要联网时 Wi-Fi 已经没了
     wi_lt=$(stat -c %Y $X/lasttouch 2>/dev/null || echo 0)

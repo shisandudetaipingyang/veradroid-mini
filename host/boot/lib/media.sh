@@ -23,8 +23,8 @@
 # media.last（上次结果）、media.plan.<目录>（迁移清单）、media.created（本次迁移新建的目标文件，核对失败时只删这些）。
 VM_TOP=${VM_TOP:-/mnt/base-us}
 VM_ROOT=${VM_ROOT:-$VM_TOP/VeraDroid-Media}
-VM_ST=$VM_TOP/veradroid/state
-VM_LOGDIR=$VM_TOP/veradroid/logs
+VM_ST=$VM_TOP/veradroid-mini/state
+VM_LOGDIR=$VM_TOP/veradroid-mini/logs
 VM_CONF=$VM_ST/media.conf
 VM_WANT=$VM_ST/media.want
 VM_LAST=$VM_ST/media.last

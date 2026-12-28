@@ -92,11 +92,10 @@ CFLAGS_binder_main.o := -DTRACE_INCLUDE_PATH=$(src)
 EOF
 
 kbuild() {
-    docker run --rm $LIMITS -v $AOSP_WORK:$AOSP_WORK -w $W/$KDIR vdaosp:7.1 sh -c "
+    docker run --rm $LIMITS -v "$AOSP_WORK:$AOSP_WORK" -w "$W/$KDIR" vdaosp:7.1 sh -c "
         set -e
-        export ARCH=arm CROSS_COMPILE=$TC
-        $1
-        chmod -R a+rwX $W/$OUT 2>/dev/null || true"
+        export ARCH=arm CROSS_COMPILE='$TC'
+        $1"
 }
 # kernel tree: device config, same LOCALVERSION, prepared for external modules
 [ "$PREPARED" = 1 ] || kbuild "cp $W/$CFG .config && sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION=\"-lab126\"/' .config && \
@@ -118,6 +117,9 @@ kbuild "nice -n 12 make -j4 M=$W/$OUT/m KBUILD_MODPOST_WARN=1 modules 2>&1 | gre
 cp $OUT/m/binder.ko $OUT/
 ${TC}nm -u $OUT/binder.ko | awk '{print $2}' | sort -u > $OUT/final-undef.txt
 LC_ALL=C comm -23 $OUT/final-undef.txt $OUT/exported.txt > $OUT/still-missing.txt || true
-if [ -s $OUT/still-missing.txt ]; then echo "still not exported: $(tr '\n' ' ' < $OUT/still-missing.txt)"; exit 1; fi
-strings $OUT/binder.ko | grep '^vermagic='
-ls -la $OUT/binder.ko
+if [ -s "$OUT/still-missing.txt" ]; then echo "still not exported: $(tr '\n' ' ' < "$OUT/still-missing.txt")"; exit 1; fi
+if ${TC}nm -u "$OUT/binder.ko" | grep -qE '__aeabi_(ul|l)divmod'; then echo "binder.ko: 64-bit division helper referenced" >&2; exit 1; fi
+_idiv=$(${TC}objdump -d "$OUT/binder.ko" | grep -cE '\b[su]div\b' || true)
+[ "$_idiv" -eq 0 ] || { echo "binder.ko: IDIV_COUNT=$_idiv" >&2; exit 1; }
+strings "$OUT/binder.ko" | grep '^vermagic='
+ls -la "$OUT/binder.ko"

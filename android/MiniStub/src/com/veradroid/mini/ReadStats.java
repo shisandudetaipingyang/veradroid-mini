@@ -31,7 +31,11 @@ final class ReadStats {
 
     private ReadStats() { }
 
-    private static String day(long ms) { return new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date(ms)); }
+    private static final SimpleDateFormat DAY_FMT = new SimpleDateFormat("yyyyMMdd", Locale.US);
+    private static final SimpleDateFormat MD_FMT = new SimpleDateFormat("MM-dd", Locale.US);
+    private static String day(long ms) {
+        synchronized (DAY_FMT) { return DAY_FMT.format(new Date(ms)); }
+    }
 
     static String dur(long s) {
         if (s < 60) return s > 0 ? "不到 1 分钟" : "0 分钟";
@@ -43,6 +47,8 @@ final class ReadStats {
     static void importLog(Context c, String pkg) {
         SharedPreferences sp = c.getSharedPreferences(P, Context.MODE_PRIVATE);
         long last = sp.getLong("mini.read.imported", 0);
+        long nowS = System.currentTimeMillis() / 1000L;
+        if (last > nowS + 86400L) last = 0L; // Clock rollback guard: do not permanently drop future-shifted records.
         long max = last;
         HashMap<String, Long> acc = new HashMap<String, Long>();
         BufferedReader r = null;
@@ -142,7 +148,9 @@ final class ReadStats {
         for (int i = 0; i < 7; i++) {
             String d = day(cal.getTimeInMillis());
             secs[i] = sp.getLong("read." + d + ".ms", 0) / 1000L + (i == 0 ? pendS : 0);
-            labels[i] = new SimpleDateFormat("MM-dd", Locale.US).format(cal.getTime()) + " " + (i == 0 ? "今天" : wk[cal.get(Calendar.DAY_OF_WEEK) - 1]);
+            String md;
+            synchronized (MD_FMT) { md = MD_FMT.format(cal.getTime()); }
+            labels[i] = md + " " + (i == 0 ? "今天" : wk[cal.get(Calendar.DAY_OF_WEEK) - 1]);
             if (i <= sinceMon) week += secs[i];
             if (secs[i] > max) max = secs[i];
             cal.add(Calendar.DAY_OF_MONTH, -1);
@@ -251,8 +259,12 @@ final class ReadStats {
         String[] f = ln.trim().split("\\s+");
         if (f.length < 4) return null;
         try {
+            long ts = Long.parseLong(f[0]);
+            int pct = Integer.parseInt(f[1]);
+            int chg = Integer.parseInt(f[2]);
+            if (ts < MIN_EPOCH || pct < 0 || pct > 100 || (chg != 0 && chg != 1)) return null;
             int st = "run".equals(f[3]) ? 0 : "frozen".equals(f[3]) ? 1 : 2;
-            return new long[] { Long.parseLong(f[0]), Integer.parseInt(f[1]), Integer.parseInt(f[2]), st };
+            return new long[] { ts, pct, chg, st };
         } catch (NumberFormatException e) {
             return null;
         }
@@ -263,12 +275,19 @@ final class ReadStats {
         long[] drop = new long[3], secs = new long[3];
         for (int i = 1; i < rows.size(); i++) {
             long[] a = rows.get(i - 1), b = rows.get(i);
-            if (b[0] < from || a[0] < from - 3600) continue;
+            if (b[0] <= from) continue;
             if (a[2] == 1 || b[2] == 1) continue;              // 充电
             long dt = b[0] - a[0];
             long dp = a[1] - b[1];
             if (dt <= 0 || dt > 3 * 86400 || dp < 0) continue;  // 时间回拨 / 电量回升
             int st = dt > 1500 ? 2 : (int) a[3];
+            if (a[0] < from) {
+                // Proportionally clip segments crossing the window start instead of discarding them.
+                long inWin = b[0] - from;
+                if (inWin <= 0) continue;
+                dp = Math.round(dp * (double) inWin / dt);
+                dt = inWin;
+            }
             drop[st] += dp; secs[st] += dt;
         }
         return new long[][] { drop, secs };

@@ -241,7 +241,9 @@ if [ -n "$SHUT" ]; then
     # 关机时：任何还开着 $VD/boot 里脚本的 VeraDroid 进程（漏记 pid 的子 shell 等）都会让 /mnt/base-us 卸不掉。
     # 只杀命令行里带 $VD/boot/ 的进程（都是 VeraDroid 自己的），本脚本跑的是 tmpfs 副本，不会误杀自己。
     for d in /proc/[0-9]*; do
-        pid=${d#/proc/}; [ "$pid" = "$$" ] && continue
+        pid=${d#/proc/}
+        [ "$pid" = "$$" ] && continue
+        type in_anc >/dev/null 2>&1 && in_anc "$pid" && continue
         case "$(tr '\000' ' ' < $d/cmdline 2>/dev/null)" in *"$VD/boot/"*) kill "$pid" 2>/dev/null && kmsg "killed leftover $pid" ;; esac
     done
     usleep 300000 2>/dev/null || sleep 1

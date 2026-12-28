@@ -12,9 +12,9 @@
 # 会把整个 veradroid/ 挪进系统盘镜像里，镜像和交换文件要是在 veradroid/ 里就是把镜像往它自己里面拷。
 # 读的地方都先看新位置、再看根目录（老版本的安装器 / 自动更新 / 离线更新还会往根目录写），vd_root_tidy 再把根目录的搬进来。
 VD_TOP=${VD_TOP:-/mnt/base-us}
-VD_LOGS=$VD_TOP/veradroid/logs
-VD_STATE=$VD_TOP/veradroid/state
-VD_BACKUP=$VD_TOP/veradroid/backup
+VD_LOGS=$VD_TOP/veradroid-mini/logs
+VD_STATE=$VD_TOP/veradroid-mini/state
+VD_BACKUP=$VD_TOP/veradroid-mini/backup
 vd_is_data() { case "$1" in logs|state|backup) return 0 ;; esac; return 1; }
 # vd_prog_move 源 目标：把源目录里除 logs / state / backup 以外的东西逐个挪进目标（需要时才建目标）
 vd_prog_move() {
@@ -40,17 +40,20 @@ vd_prog_rm() {
 vd_data_rescue() {
     for vdr_s in logs backup; do
         [ -d "$1/$vdr_s" ] || continue
-        mkdir -p "$VD_TOP/veradroid/$vdr_s" 2>/dev/null || continue
+        mkdir -p "$VD_TOP/veradroid-mini/$vdr_s" 2>/dev/null || continue
         for vdr_e in "$1/$vdr_s"/* "$1/$vdr_s"/.[!.]*; do
-            [ -e "$vdr_e" ] || continue
-            [ -e "$VD_TOP/veradroid/$vdr_s/${vdr_e##*/}" ] || mv "$vdr_e" "$VD_TOP/veradroid/$vdr_s/" 2>/dev/null || true
+            [ -e "$vdr_e" ] && [ ! -L "$vdr_e" ] || continue
+            [ -e "$VD_TOP/veradroid-mini/$vdr_s/${vdr_e##*/}" ] || mv "$vdr_e" "$VD_TOP/veradroid-mini/$vdr_s/" 2>/dev/null || true
         done
     done
     return 0
 }
-vd_pid_live() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
-# vd_old_installer：老版本的安装器正在跑（根目录的安装锁，持有者还活着）
-vd_old_installer() { vd_pid_live "$(cat "$VD_TOP/veradroid-install.lock/pid" 2>/dev/null)"; }
+vd_pid_live() {
+    case "$1" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$1" 2>/dev/null
+}
+# vd_old_installer：老版本的 Mini 安装器正在跑（根目录的安装锁，持有者还活着）
+vd_old_installer() { vd_pid_live "$(cat "$VD_TOP/veradroid-mini-install.lock/pid" 2>/dev/null)"; }
 # vd_root_tidy：把根目录里以前的文件搬进 veradroid/。安装器每次运行、veradroid.sh 每次启动都跑，重复跑没有副作用。
 # 只认我们自己按固定名字建的文件；用户改过名的（带 KEEP 的备份等）、别的文件夹（vd18-keep/ 等）一律不动。
 # 老版本的进程还在用的不动：老安装器在跑时整个跳过；老自动更新拿着锁时不动它的锁和下载的安装器；老的离线更新在跑时不动暂存目录。
@@ -75,28 +78,24 @@ vd_root_tidy() {
         else mv -f "$vrt_f" "$VD_STATE/$vrt_n" 2>/dev/null || true; fi
     done
     # 锁和临时文件：持有者已经不在的删掉（安装锁的持有者上面已经确认不在了）
-    rm -f "$vrt/veradroid-install.lock/pid" "$vrt/veradroid-install.lock/boot" "$vrt/veradroid-install.lock/phase" 2>/dev/null || true
-    rmdir "$vrt/veradroid-install.lock" 2>/dev/null || true
-    # 老版本的自动更新（更新前起的，锁在根目录）在睡觉：没有安装在进行时（两个安装锁都没人拿）把它停掉，
-    # 新版的 veradroid.sh 接着起新的（否则它一直占着根目录的锁，新的那个起不来，直到 Kindle 重启）。
-    # 安装器里跑到这里时自己拿着新的安装锁，不会停它的父进程。
-    # set -eu 下（安装器）赋值的退出码就是 $(...) 的：锁不在时 cat 失败会让整个安装器静默退出，所以每个 $(...) 和 rm 都要 || true
-    vrt_p=$(cat "$vrt/veradroid-autoupdate.lock/pid" 2>/dev/null || true)
+    rm -f "$vrt/veradroid-mini-install.lock/pid" "$vrt/veradroid-mini-install.lock/boot" "$vrt/veradroid-mini-install.lock/phase" 2>/dev/null || true
+    rmdir "$vrt/veradroid-mini-install.lock" 2>/dev/null || true
+    vrt_p=$(cat "$vrt/veradroid-mini-autoupdate.lock/pid" 2>/dev/null || true)
     if vd_pid_live "$vrt_p" && ! vd_pid_live "$(cat "$VD_STATE/install.lock/pid" 2>/dev/null)"; then
         case "$( { tr '\000' ' ' < /proc/$vrt_p/cmdline; } 2>/dev/null || true)" in "sh "*"/auto-update.sh"*) kill -9 "$vrt_p" 2>/dev/null && sleep 1 ;; esac
     fi
-    if ! vd_pid_live "$(cat "$vrt/veradroid-autoupdate.lock/pid" 2>/dev/null)"; then
-        rm -rf "$vrt/veradroid-autoupdate.lock" "$vrt/veradroid-autoupdate-bootstrap.sh" "$vrt/veradroid-autoupdate-bootstrap.sh.part" 2>/dev/null || true
+    if ! vd_pid_live "$(cat "$vrt/veradroid-mini-autoupdate.lock/pid" 2>/dev/null)"; then
+        rm -rf "$vrt/veradroid-mini-autoupdate.lock" "$vrt/veradroid-mini-autoupdate-bootstrap.sh" "$vrt/veradroid-mini-autoupdate-bootstrap.sh.part" 2>/dev/null || true
     fi
-    for vrt_f in "$vrt"/veradroid-install.[0-9]*; do
-        [ -d "$vrt_f" ] || continue
+    for vrt_f in "$vrt"/veradroid-mini-install.[0-9]*; do
+        [ -d "$vrt_f" ] && [ ! -L "$vrt_f" ] || continue
         case "${vrt_f##*.}" in *[!0-9]*) continue ;; esac
-        vd_pid_live "${vrt_f##*.}" && [ -n "$(find "$vrt_f" -mmin -2 2>/dev/null | head -1)" ] && continue   # 不拿锁的老安装器还在往里写
+        vd_pid_live "${vrt_f##*.}" && [ -n "$(find "$vrt_f" -mmin -2 2>/dev/null | head -1)" ] && continue
         rm -rf "$vrt_f" 2>/dev/null || true
     done
-    rm -f "$vrt/veradroid-user-backup.partial" 2>/dev/null || true
-    if [ -d "$vrt/veradroid-update.stage" ] && [ ! -e "$VD_STATE/update.stage" ] && ! vd_pid_live "$(cat /dev/shm/veradroid-mini/localupdate.lock/pid 2>/dev/null)"; then
-        mv "$vrt/veradroid-update.stage" "$VD_STATE/update.stage" 2>/dev/null || true
+    rm -f "$vrt/veradroid-mini-user-backup.partial" 2>/dev/null || true
+    if [ -d "$vrt/veradroid-mini-update.stage" ] && [ ! -L "$vrt/veradroid-mini-update.stage" ] && [ ! -e "$VD_STATE/update.stage" ]; then
+        mv "$vrt/veradroid-mini-update.stage" "$VD_STATE/update.stage" 2>/dev/null || true
     fi
     # 备份：只搬安装器按时间起名的那几种；同名的已经在 backup/ 里就不动
     for vrt_f in "$vrt"/veradroid-user-backup-*.tgz "$vrt"/veradroid-documents-backup.tgz "$vrt"/veradroid-documents-backup.restored-*.tgz "$vrt"/veradroid-cc.db.*; do
@@ -132,7 +131,7 @@ vd_user_carry() {
     for vuc_d in $3; do
         [ -d "$1/$vuc_d" ] || continue
         vuc_c=$( ( cd "$1/$vuc_d" 2>/dev/null && find . 2>/dev/null ) | vd_user_carry1 "$1/$vuc_d" "$2/$vuc_d" \
-            "${VD_TOP:-/mnt/base-us}/veradroid/state/bundled.$vuc_d" "${4:-}" ) || vuc_c=0
+            "${VD_TOP:-/mnt/base-us}/veradroid-mini/state/bundled.$vuc_d" "${4:-}" ) || vuc_c=0
         vuc_n=$(( vuc_n + ${vuc_c:-0} ))
     done
     echo "$vuc_n"
@@ -159,7 +158,7 @@ vd_user_carry1() {
 }
 # vd_bundled_save 包目录：记下包里自带的文件名（fonts/、screensaver/、apks/ → apps）。装完新程序、带完用户文件以后调。
 vd_bundled_save() {
-    vbs_s=${VD_TOP:-/mnt/base-us}/veradroid/state
+    vbs_s=${VD_TOP:-/mnt/base-us}/veradroid-mini/state
     mkdir -p "$vbs_s" 2>/dev/null || return 0
     for vbs_d in fonts screensaver apps; do
         vbs_p=$vbs_d; [ "$vbs_d" = apps ] && vbs_p=apks
@@ -172,7 +171,7 @@ vd_bundled_save() {
 }
 # vd_user_keep 程序目录：卸载前把用户的字体 / 屏保挪进 backup/user-files（重新安装时 vd_user_restore 放回去）
 vd_user_keep() {
-    vuk_b=${VD_TOP:-/mnt/base-us}/veradroid/backup/user-files
+    vuk_b=${VD_TOP:-/mnt/base-us}/veradroid-mini/backup/user-files
     vuk_n=$(vd_user_carry "$1" "$vuk_b" "fonts screensaver" mv)
     rmdir "$vuk_b"/* "$vuk_b" 2>/dev/null || true
     echo "$vuk_n"
@@ -180,7 +179,7 @@ vd_user_keep() {
 }
 # vd_user_restore 程序目录：卸载时留下的 backup/user-files 放回去（同名的不覆盖），放完的空文件夹删掉，没放回去的留着
 vd_user_restore() {
-    vur_b=${VD_TOP:-/mnt/base-us}/veradroid/backup/user-files
+    vur_b=${VD_TOP:-/mnt/base-us}/veradroid-mini/backup/user-files
     [ -d "$vur_b" ] || { echo 0; return 0; }
     vur_n=$(vd_user_carry "$vur_b" "$1" "fonts screensaver" mv)
     find "$vur_b" -depth -type d -exec rmdir {} \; 2>/dev/null || true

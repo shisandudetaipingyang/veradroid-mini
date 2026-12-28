@@ -4,7 +4,7 @@
 set -eu
 W=$AOSP_WORK/kmod/kt3; T=$W/amz; K=$W/kt3-51621.kallsyms
 TC=$AOSP_WORK/src/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9/bin/arm-linux-androideabi-
-umask 0
+umask 022
 rm -rf $W/out-uinput $W/out-zram; mkdir -p $W/out-uinput $W/out-zram
 cp $T/drivers/input/misc/uinput.c $T/drivers/input/input-compat.h $W/out-uinput/; sed -i "s|\"../input-compat.h\"|\"input-compat.h\"|" $W/out-uinput/uinput.c
 printf 'obj-m := uinput.o\nccflags-y := -fno-pic -I$(src)\n' > $W/out-uinput/Makefile
@@ -22,7 +22,10 @@ for d in out-uinput out-zram; do
 done
 grep -E " __ksymtab_" $K | sed "s/.* __ksymtab_//" | sort -u > $W/exported.txt
 for m in out-uinput/uinput.ko out-zram/zram.ko; do
-  ${TC}nm -u $W/$m | awk "{print \$2}" | grep -v "^__aeabi_\|^__gnu_mcount_nc$" | sort -u | comm -23 - $W/exported.txt > $W/$m.missing
-  [ -s $W/$m.missing ] && { echo "$m: not exported: $(tr "\n" " " < $W/$m.missing)"; exit 1; }
-  ${TC}strip --strip-debug $W/$m; strings $W/$m | grep ^vermagic=; ls -la $W/$m
+  ${TC}nm -u "$W/$m" | awk '{print $2}' | grep -v "^__aeabi_\|^__gnu_mcount_nc$" | sort -u | comm -23 - "$W/exported.txt" > "$W/$m.missing"
+  [ -s "$W/$m.missing" ] && { echo "$m: not exported: $(tr '\n' ' ' < "$W/$m.missing")"; exit 1; }
+  if ${TC}nm -u "$W/$m" | grep -qE '__aeabi_(ul|l)divmod'; then echo "$m: 64-bit division helper referenced" >&2; exit 1; fi
+  _idiv=$(${TC}objdump -d "$W/$m" | grep -cE '\b[su]div\b' || true)
+  [ "$_idiv" -eq 0 ] || { echo "$m: IDIV_COUNT=$_idiv" >&2; exit 1; }
+  "${TC}strip" --strip-debug "$W/$m"; strings "$W/$m" | grep '^vermagic='; ls -la "$W/$m"
 done

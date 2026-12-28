@@ -197,7 +197,12 @@ pkg_busy() {
             [ $((pb_now - pb_m)) -lt ${COMPILE_SESSION_S:-600} ] && return 0
         done
     fi
-    pgrep -x dex2oat >/dev/null 2>&1 && return 0
-    pgrep -x patchoat >/dev/null 2>&1 && return 0
+    for _pb_proc in dex2oat patchoat; do
+        if command -v pidof >/dev/null 2>&1; then
+            pidof "$_pb_proc" >/dev/null 2>&1 && return 0
+        else
+            pgrep -x "$_pb_proc" >/dev/null 2>&1 && return 0
+        fi
+    done
     return 1
 }

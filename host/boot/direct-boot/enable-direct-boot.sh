@@ -36,6 +36,7 @@ trap 'remount_ro' EXIT
 remount_rw
 cp -f "$SRC" "$DST"
 chmod 0644 "$DST"
+sync 2>/dev/null || true
 remount_ro
 trap - EXIT
 

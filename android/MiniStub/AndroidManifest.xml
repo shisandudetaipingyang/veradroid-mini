@@ -1,17 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.veradroid.mini"
-    android:versionCode="23"
-    android:versionName="0.3.10">
+    android:versionCode="24"
+    android:versionName="0.3.11">
 
     <uses-sdk
         android:minSdkVersion="25"
         android:targetSdkVersion="25" />
 
+    <!-- Internal signature-level permission protecting MiniPanelActivity and CompileLockService.
+         Host adb_sh_t runs as UID 0 (root) and is permitted by Android AMS. -->
+    <permission
+        android:name="com.veradroid.mini.permission.INTERNAL"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.veradroid.mini.permission.INTERNAL" />
+
     <!-- 阅读时的时间 / 电量小窗（StatusOverlayService）：系统浮层 + 看最前面是不是微信读书 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REAL_GET_TASKS" />
-    <uses-permission android:name="android.permission.GET_TASKS" />
 
     <application
         android:label="VeraDroid Mini"
@@ -26,6 +32,7 @@
             android:clearTaskOnLaunch="true"
             android:stateNotNeeded="true"
             android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation"
             android:directBootAware="true"
             android:exported="true">
             <intent-filter>
@@ -40,6 +47,7 @@
             android:theme="@android:style/Theme.Material.Light.NoActionBar"
             android:launchMode="singleTop"
             android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation"
             android:directBootAware="true"
             android:exported="false" />
 
@@ -49,13 +57,16 @@
             android:launchMode="singleTask"
             android:taskAffinity="com.veradroid.mini.panel"
             android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation"
             android:directBootAware="true"
+            android:permission="com.veradroid.mini.permission.INTERNAL"
             android:exported="true" />
 
         <!-- 微信读书预编译时的全屏锁（宿主 compile.sh 的 COMPILE_LOCK） -->
         <service
             android:name=".CompileLockService"
             android:directBootAware="true"
+            android:permission="com.veradroid.mini.permission.INTERNAL"
             android:exported="true" />
 
         <service

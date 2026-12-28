@@ -109,11 +109,15 @@ tz_kindle_rule() {
 }
 TZDATA=$R/system/usr/share/zoneinfo/tzdata
 # 名字在 Android 的 tzdata 里有没有（2016g，新一点的名字可能没有）
-tz_known() { [ -f "$TZDATA" ] || return 0; grep -q "$1" "$TZDATA" 2>/dev/null; }
+tz_known() { [ -f "$TZDATA" ] || return 0; LC_ALL=C grep -aq "$1" "$TZDATA" 2>/dev/null; }
 # 在 Android tzdata 里找规则完全相同的时区（表里没有的少见时区）。tzdata 格式：12 字节版本 + 三个 32 位大端偏移
 # （索引、数据、zone.tab），索引每项 52 字节：名字 40 + 偏移 4 + 长度 4 + 原始偏移 4。只看每个时区数据的最后 64 字节。
 tz_search_android() { # rule
     [ -f "$TZDATA" ] || return 1
+    _tza_vdd=${VD_BIN_VDD:-${VD:-/mnt/base-us/veradroid-mini}/bin/vdd}
+    if [ -x "$_tza_vdd" ]; then
+        _tza_r=$("$_tza_vdd" tz-lookup "$TZDATA" "$1" 2>/dev/null) && [ -n "$_tza_r" ] && { printf '%s\n' "$_tza_r"; return 0; }
+    fi
     hex=$(dd if="$TZDATA" bs=1 skip=12 count=12 2>/dev/null | od -An -tx1 | tr -d ' \n')
     io=$((0x${hex%????????????????})); rest=${hex#????????}; dofs=$((0x${rest%????????})); n=$(( (dofs - io) / 52 ))
     [ $n -gt 0 ] && [ $n -lt 1000 ] || return 1

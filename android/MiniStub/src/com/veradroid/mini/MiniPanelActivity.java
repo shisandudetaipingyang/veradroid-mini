@@ -1,7 +1,6 @@
 package com.veradroid.mini;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
 import java.text.SimpleDateFormat;
@@ -419,8 +418,8 @@ public class MiniPanelActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
-        // 被别的界面盖住 / 被系统收掉（不是自己关的）：也要告诉宿主面板没了
-        if (isFinishing()) sendCloseClean();
+        // Always notify host to clear panel.noanim / clean up when leaving foreground.
+        sendCloseClean();
     }
 
     @Override
@@ -431,6 +430,22 @@ public class MiniPanelActivity extends Activity {
         handler.removeCallbacks(diagPollTask);
         handler.removeCallbacks(updatePollTask);
         handler.removeCallbacks(cleanPollTask);
+        if (updateChecking) {
+            updateChecking = false;
+            if (btnCheckUpdate != null) {
+                btnCheckUpdate.setEnabled(true);
+                btnCheckUpdate.setText("检查更新");
+                styleButton(btnCheckUpdate, false);
+            }
+        }
+        if (cacheCleaning) {
+            cacheCleaning = false;
+            if (btnCleanCache != null) {
+                btnCleanCache.setEnabled(true);
+                btnCleanCache.setText("清理缓存");
+                styleButton(btnCleanCache, false);
+            }
+        }
     }
 
     @Override
@@ -917,7 +932,7 @@ public class MiniPanelActivity extends Activity {
                         .positive("完全退出", new Runnable() {
                             @Override
                             public void run() {
-                                KfbBridge.sendCmd("quit_full");
+                                HostReq.send(MiniPanelActivity.this, "quit_full");
                                 closePanel();
                             }
                         })
@@ -954,7 +969,7 @@ public class MiniPanelActivity extends Activity {
             public void onClick(View v) {
                 lastDirectBootSetAt = SystemClock.uptimeMillis();
                 directBoot = !directBoot;
-                KfbBridge.sendCmd(directBoot ? "directboot 1" : "directboot 0");
+                HostReq.send(MiniPanelActivity.this, directBoot ? "directboot 1" : "directboot 0");
                 refreshUi();
                 handler.removeCallbacks(statusRefreshTask);
                 handler.postDelayed(statusRefreshTask, 800L);
@@ -1003,11 +1018,11 @@ public class MiniPanelActivity extends Activity {
             public void onClick(View v) {
                 wereadCoverOn = !wereadCoverOn;
                 lastWereadCoverSetAt = SystemClock.uptimeMillis();
-                KfbBridge.sendCmd("wereadcover " + (wereadCoverOn ? "1" : "0"));
+                HostReq.send(MiniPanelActivity.this, "wereadcover " + (wereadCoverOn ? "1" : "0"));
                 if (wereadCoverOn && saverTransOn) {
                     saverTransOn = false;
                     lastSaverTransSetAt = SystemClock.uptimeMillis();
-                    KfbBridge.sendCmd("savertrans 0");
+                    HostReq.send(MiniPanelActivity.this, "savertrans 0");
                 }
                 refreshUi();
             }
@@ -1018,7 +1033,7 @@ public class MiniPanelActivity extends Activity {
             public void onClick(View v) {
                 saverTransOn = !saverTransOn;
                 lastSaverTransSetAt = SystemClock.uptimeMillis();
-                KfbBridge.sendCmd("savertrans " + (saverTransOn ? "1" : "0"));
+                HostReq.send(MiniPanelActivity.this, "savertrans " + (saverTransOn ? "1" : "0"));
                 refreshUi();
             }
         });
@@ -1028,7 +1043,7 @@ public class MiniPanelActivity extends Activity {
             public void onClick(View v) {
                 nativePanelOn = !nativePanelOn;
                 lastNativePanelSetAt = SystemClock.uptimeMillis();
-                KfbBridge.sendCmd("nativepanel " + (nativePanelOn ? "1" : "0"));
+                HostReq.send(MiniPanelActivity.this, "nativepanel " + (nativePanelOn ? "1" : "0"));
                 refreshUi();
                 String msg = nativePanelOn
                         ? "已开启极速原生面板 (0ms)，下次下拉零内存瞬开；点 Full Panel 可切回完整面板"
@@ -1129,6 +1144,7 @@ public class MiniPanelActivity extends Activity {
 
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        card.setFilterTouchesWhenObscured(true);
         cardLp.gravity = Gravity.TOP;
         cardLp.leftMargin = dp(8);
         cardLp.rightMargin = dp(8);
@@ -1297,7 +1313,7 @@ public class MiniPanelActivity extends Activity {
             txtDiagStatus.setText("正在打包并上传诊断日志，请稍候...");
             txtDiagStatus.setVisibility(View.VISIBLE);
         }
-        KfbBridge.sendCmd("diag");
+        HostReq.send(this, "diag");
         handler.removeCallbacks(diagPollTask);
         handler.postDelayed(diagPollTask, 1200L);
     }
@@ -1316,7 +1332,7 @@ public class MiniPanelActivity extends Activity {
             txtDiagStatus.setText("正在连接更新服务器，请稍候...");
             txtDiagStatus.setVisibility(View.VISIBLE);
         }
-        KfbBridge.sendCmd("mini-update");
+        HostReq.send(this, "mini-update");
         handler.removeCallbacks(updatePollTask);
         handler.postDelayed(updatePollTask, 1000L);
     }
@@ -1335,7 +1351,7 @@ public class MiniPanelActivity extends Activity {
             txtDiagStatus.setText("正在清理微信读书缓存（书架与登录不受影响）...");
             txtDiagStatus.setVisibility(View.VISIBLE);
         }
-        KfbBridge.sendCmd("mini-clean-cache");
+        HostReq.send(this, "mini-clean-cache");
         handler.removeCallbacks(cleanPollTask);
         handler.postDelayed(cleanPollTask, 500L);
     }
@@ -1350,7 +1366,9 @@ public class MiniPanelActivity extends Activity {
             txtTurboStatus.setText("VeraDroid Mini " + miniBuild + (turboOn ? " Turbo" : "")
                     + " · 可用内存 " + memStr + " MB · 剩余空间 " + diskStr + " MB");
         }
-        String timeStr = new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
+        boolean h24 = true;
+        try { h24 = android.text.format.DateFormat.is24HourFormat(this); } catch (Throwable ignored) {}
+        String timeStr = new SimpleDateFormat(h24 ? "HH:mm" : "h:mm", Locale.US).format(new Date());
         if (batteryPct >= 0) {
             txtBattery.setText(String.format(Locale.US, batteryCharging ? "%s · 充电中 %d%%" : "%s · 电量 %d%%", timeStr, batteryPct));
         } else {
@@ -1500,7 +1518,6 @@ public class MiniPanelActivity extends Activity {
     private void styleButton(TextView tv, boolean active) {
         tv.setTextColor(active ? Color.WHITE : Color.BLACK);
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(10));   // 和完整版桌面同一套：圆角细框
         bg.setColor(active ? Color.BLACK : Color.WHITE);
         bg.setStroke(dp(2), Color.BLACK);
         bg.setCornerRadius(dp(6));

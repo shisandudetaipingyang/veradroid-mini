@@ -20,7 +20,7 @@ SH_BAD=0
 cd "$REPO_DIR"
 _list=$(mktemp /tmp/rg-mini.XXXXXX)
 trap 'rm -f "$_list"' EXIT
-find host installer builder -type f -name '*.sh' 2>/dev/null | sort > "$_list"
+find host installer builder android tools tests -type f -name '*.sh' 2>/dev/null | sort > "$_list"
 while IFS= read -r f; do
     [ -n "$f" ] || continue
     SH_TOTAL=$((SH_TOTAL + 1))
@@ -30,9 +30,14 @@ while IFS= read -r f; do
     fi
 done < "$_list"
 if [ "$SH_TOTAL" -gt 0 ] && [ "$SH_BAD" -eq 0 ]; then
-    ok "sh -n passed on all $SH_TOTAL shell scripts under host/, installer/, builder/"
+    ok "sh -n passed on all $SH_TOTAL shell scripts under host/, installer/, builder/, android/, tools/, tests/"
 elif [ "$SH_TOTAL" -eq 0 ]; then
     fail "no .sh files found"
+fi
+if command -v shellcheck >/dev/null 2>&1; then
+    echo "  [INFO] shellcheck available ($(shellcheck --version | sed -n '2p'))"
+else
+    echo "  [SKIP] shellcheck not installed"
 fi
 
 # 2. ARMv7 IDIV_COUNT=0 check on all native binaries
@@ -94,11 +99,11 @@ fi
 
 MC="$REPO_DIR/host/boot/mini-config.conf"
 if grep -q '^: "\${VDMEMD:=0}"' "$MC" \
-    && grep -q '^: "\${KFB_SMOOTH:=2}"' "$MC" \
+    && grep -q '^: "\${KFB_SMOOTH:=3}"' "$MC" \
     && ! grep -q '^KFB_ONEPAGE=1' "$MC" \
     && ! grep -q '^KFB_RGB565=1' "$MC" \
     && ! grep -q '^VDD_RUST=0' "$MC"; then
-    ok "mini-config.conf has VDMEMD:=0, KFB_SMOOTH:=2, no forced ONEPAGE/RGB565, no stale VDD_RUST=0"
+    ok "mini-config.conf has VDMEMD:=0, KFB_SMOOTH:=3, no forced ONEPAGE/RGB565, no stale VDD_RUST=0"
 else
     fail "mini-config.conf failed invariant check"
 fi
@@ -111,12 +116,12 @@ else
 fi
 
 MEM="$REPO_DIR/host/boot/lib/memory.sh"
-if grep -q 'CACHE_DEDUP_S:-30' "$MEM" \
-    && grep -q '81920' "$MEM" \
+if grep -q 'CACHE_DEDUP_S:-3' "$MEM" \
+    && grep -q 'CACHE_DEDUP_MIN_AVAIL_KB' "$MEM" \
     && grep -q 'dalvik\.vm\.backgroundgctype CMS' "$MEM" \
     && grep -q 'DisableHSpaceCompactForOOM' "$MEM" \
     && grep -q "grep -c '\^processor' /proc/cpuinfo" "$MEM"; then
-    ok "memory.sh has CACHE_DEDUP_S=30 + <80MB gate + CMS GC + CPU_CORES /proc/cpuinfo fallback"
+    ok "memory.sh has CACHE_DEDUP_S + CACHE_DEDUP_MIN_AVAIL_KB + CMS GC + CPU_CORES /proc/cpuinfo fallback"
 else
     fail "memory.sh failed invariant check"
 fi
@@ -422,7 +427,7 @@ fi
 
 # 云端预编译的 space 全量 AOT 不能被本地 speed-profile / speed 重编覆盖（PW3 模板：127 MB space 被换成 80 MB speed-profile）
 if grep -q 'speed-profile) case "\$1" in speed-profile|speed|everything|space) return 0' "$REPO_DIR/host/boot/lib/compile.sh" \
-    && grep -B3 -A1 '^        space)$' "$REPO_DIR/host/boot/lib/afterboot.sh" | grep -q 'return 0'; then
+    && grep -B3 -A1 '^        space|speed|everything)$' "$REPO_DIR/host/boot/lib/afterboot.sh" | grep -q 'return 0'; then
     ok "cloud space AOT counts as compiled (compile.sh + charging turbo AOT)"
 else
     fail "local recompiles may replace the cloud space AOT with a smaller speed-profile"

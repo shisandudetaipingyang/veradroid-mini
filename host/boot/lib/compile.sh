@@ -909,7 +909,7 @@ compile_lock_end() { # 撤锁（锁屏服务看到文件没了自己收起，再
 compile_worker() {
     cw_pid=$$; read -r cw_pid _ < /proc/self/stat 2>/dev/null || cw_pid=$(sh -c 'echo $PPID' 2>/dev/null || echo $$)
     echo "$cw_pid" > $W/compile.pid
-    trap '[ "$(cat $W/compile.pid 2>/dev/null)" = "'"$cw_pid"'" ] && { compile_props_restore; rm -f $W/compile.pid $X/ctl/compile.lockui; rm -rf $W/compile.lock; }' EXIT
+    trap '[ "$(cat $W/compile.pid 2>/dev/null)" = "'"$cw_pid"'" ] && { compile_lock_end; compile_props_restore; rm -f $W/compile.pid $X/ctl/compile.lockui; rm -rf $W/compile.lock; }' EXIT
     compile_props_restore
     compile_keep_cleanup
     # 云端预编译（slim.sh aot_fetch_pkg）下载 / 解压到一半被打断（返回 Kindle、关机、Android 停了）留在系统盘上的
@@ -943,7 +943,7 @@ compile_worker() {
             cw_lp=$(while read -r cl_p cl_f; do compile_lock_worth "$cl_p" "$cl_f" && { echo "$cl_p"; break; }; done < $CQ)
             if [ -n "$cw_lp" ] && ! alive $W/aot.pid; then
                 cw_ll=$(grep "^$cw_lp\( \|\$\)" $CQ | head -n 1)
-                { echo "$cw_ll"; grep -v "^$cw_lp\( \|\$\)" $CQ; } > $CQ.tmp && mv -f $CQ.tmp $CQ
+                { printf '%s\n' "$cw_ll"; grep -v "^$cw_lp\( \|\$\)" $CQ || true; } > $CQ.tmp && mv -f $CQ.tmp $CQ
                 rm -f $W/compile.needidle $W/compile.fgstop.$cw_lp $W/compile.runwait.$cw_lp
                 compile_lock_begin "$cw_lp"
             fi

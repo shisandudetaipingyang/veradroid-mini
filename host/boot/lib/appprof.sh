@@ -232,7 +232,15 @@ appprof_density_rule() {
 }
 
 # service call 的回复 "Result: Parcel(00000000 00000001 000004f8 000006a0 '....')" → 十进制的各个字（不含开头的异常码）
-appprof_parcel_words() { sed -n 's/^Result: Parcel(\([0-9a-f ]*\).*/\1/p' | awk '{ for (i = 2; i <= NF; i++) print $i }' | while read -r w; do echo $((0x$w)); done; }
+appprof_parcel_words() {
+    sed -n 's/^Result: Parcel(\([0-9a-f ]*\).*/\1/p' | awk '{
+        for (i = 2; i <= NF; i++) {
+            s = tolower($i); v = 0
+            for (j = 1; j <= length(s); j++) v = v * 16 + index("0123456789abcdef", substr(s, j, 1)) - 1
+            printf "%.0f\n", v
+        }
+    }'
+}
 appprof_wm() { type vd_in >/dev/null 2>&1 || return 1; ad_in=$(vd_in) || return 1; vd_timeout 3 $ad_in /system/bin/service call window "$@" 2>/dev/null; }   # Android 没在跑：什么都不做
 
 # 这个包要的密度（数字）；空 = 默认。auto1080 = 320 × 屏宽 / 1080 舍去小数（屏宽取 Android 的原始显示宽度，开机后算一次）
@@ -390,9 +398,19 @@ appprof_oec_publish() {
 appknobs_join() {
     [ -f $X/appknobs ] || [ -d $X/appknobs.d ] || return 0
     mkdir -p $X/appknobs.d
-    awk -F'|' 'FNR == 1 { inold = (FILENAME == old) }
-               /^[ \t]*(#|$)/ { next }
-               inold && $1 ~ /^OEC_/ { next }
-               !($1 in seen) { seen[$1] = 1; print }' old=$X/appknobs $X/appknobs.d/* $X/appknobs > $X/appknobs.tmp 2>/dev/null
-    chmod 644 $X/appknobs.tmp 2>/dev/null; mv -f $X/appknobs.tmp $X/appknobs
+    _ak_files=""
+    for _ak_f in $X/appknobs.d/*; do
+        [ -f "$_ak_f" ] && _ak_files="$_ak_files $_ak_f"
+    done
+    [ -f "$X/appknobs" ] && _ak_files="$_ak_files $X/appknobs"
+    [ -n "$_ak_files" ] || return 0
+    if awk -F'|' 'FNR == 1 { inold = (FILENAME == old) }
+                  /^[ \t]*(#|$)/ { next }
+                  inold && $1 ~ /^OEC_/ { next }
+                  !($1 in seen) { seen[$1] = 1; print }' old="$X/appknobs" $_ak_files > "$X/appknobs.tmp" 2>/dev/null; then
+        chmod 644 "$X/appknobs.tmp" 2>/dev/null
+        mv -f "$X/appknobs.tmp" "$X/appknobs"
+    else
+        rm -f "$X/appknobs.tmp"
+    fi
 }

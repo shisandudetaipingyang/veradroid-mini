@@ -13,7 +13,8 @@ if [ "$(id -u 2>/dev/null)" != 0 ]; then
         for su in /var/local/mkk/su /var/local/kmc/bin/su /var/local/kmc/kindlehf/bin/su /usr/bin/su /bin/su; do
             [ -x "$su" ] || continue
             [ "$("$su" -c 'id -u' </dev/null 2>/dev/null)" = 0 ] || continue   # 能跑但不给 root 的 su 跳过
-            exec "$su" -c "VD_MGR_SU=1 sh '$SELF'$q" </dev/null
+            _self_esc=$(printf '%s' "$SELF" | sed "s/'/'\\\\''/g")
+            exec "$su" -c "VD_MGR_SU=1 sh '$_self_esc'$q" </dev/null
         done
     fi
     eips 1 2 "VeraDroid Mini manager: root needed (is the jailbreak active?)" >/dev/null 2>&1; sleep 6; exit 1

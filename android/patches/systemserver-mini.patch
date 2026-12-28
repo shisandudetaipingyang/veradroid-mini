@@ -1,17 +1,18 @@
 --- a/services/java/com/android/server/SystemServer.java
 +++ b/services/java/com/android/server/SystemServer.java
-@@ -553,6 +553,10 @@
+@@ -553,6 +553,11 @@
          boolean disableSamplingProfiler = SystemProperties.getBoolean("config.disable_samplingprof",
                  false);
          boolean isEmulator = SystemProperties.get("ro.kernel.qemu").equals("1");
-+        final boolean isMini = SystemProperties.getBoolean("ro.vd.mini", false);
++        final boolean isMini = SystemProperties.getBoolean("ro.vd.mini", false)
++                || SystemProperties.getBoolean("ro.veradroid.mini", false);
 +        if (isMini) {
-+            Slog.i(TAG, "VeraDroid Mini mode (ro.vd.mini=1): skipping non-essential system services");
++            Slog.i(TAG, "VeraDroid Mini mode (ro.vd.mini/ro.veradroid.mini=1): skipping non-essential system services");
 +        }
  
          try {
              Slog.i(TAG, "Reading configuration...");
-@@ -575,8 +579,10 @@
+@@ -575,8 +580,10 @@
  
              mContentResolver = context.getContentResolver();
  
@@ -24,7 +25,7 @@
  
              // The AccountManager must come before the ContentService
              traceBeginAndSlog("StartAccountManagerService");
-@@ -596,10 +602,12 @@
+@@ -596,10 +603,12 @@
              ServiceManager.addService("vibrator", vibrator);
              Trace.traceEnd(Trace.TRACE_TAG_SYSTEM_SERVER);
  
@@ -41,7 +42,7 @@
  
              traceBeginAndSlog("StartAlarmManagerService");
              mSystemServiceManager.startService(AlarmManagerService.class);
-@@ -658,9 +666,11 @@
+@@ -658,9 +667,11 @@
              mSystemServiceManager.startService(IpConnectivityMetrics.class);
              Trace.traceEnd(Trace.TRACE_TAG_SYSTEM_SERVER);
  
@@ -56,7 +57,7 @@
          } catch (RuntimeException e) {
              Slog.e("System", "******************************************");
              Slog.e("System", "************ Failure starting core service", e);
-@@ -853,15 +863,17 @@
+@@ -853,15 +864,17 @@
                  }
                  Trace.traceEnd(Trace.TRACE_TAG_SYSTEM_SERVER);
  
@@ -82,7 +83,7 @@
              }
  
              if (!disableNonCoreServices) {
-@@ -900,7 +912,7 @@
+@@ -900,7 +913,7 @@
  
              mSystemServiceManager.startService(DeviceStorageMonitorService.class);
  
@@ -91,7 +92,7 @@
                  traceBeginAndSlog("StartLocationManagerService");
                  try {
                      location = new LocationManagerService(context);
-@@ -920,7 +932,7 @@
+@@ -920,7 +933,7 @@
                  Trace.traceEnd(Trace.TRACE_TAG_SYSTEM_SERVER);
              }
  
@@ -100,7 +101,7 @@
                  traceBeginAndSlog("StartSearchManagerService");
                  try {
                      mSystemServiceManager.startService(SEARCH_MANAGER_SERVICE_CLASS);
-@@ -932,7 +944,7 @@
+@@ -932,7 +945,7 @@
  
              mSystemServiceManager.startService(DropBoxManagerService.class);
  
@@ -109,7 +110,7 @@
                          R.bool.config_enableWallpaperService)) {
                  traceBeginAndSlog("StartWallpaperManagerService");
                  mSystemServiceManager.startService(WALLPAPER_SERVICE_CLASS);
-@@ -943,7 +955,7 @@
+@@ -943,7 +956,7 @@
              mSystemServiceManager.startService(AudioService.Lifecycle.class);
              Trace.traceEnd(Trace.TRACE_TAG_SYSTEM_SERVER);
  
@@ -118,7 +119,7 @@
                  mSystemServiceManager.startService(DockObserver.class);
  
                  if (context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WATCH)) {
-@@ -951,32 +963,34 @@
+@@ -951,32 +964,34 @@
                  }
              }
  
@@ -165,7 +166,7 @@
                      traceBeginAndSlog("StartSerialService");
                      try {
                          // Serial port support
-@@ -1000,10 +1014,12 @@
+@@ -1000,10 +1015,12 @@
                  Trace.traceEnd(Trace.TRACE_TAG_SYSTEM_SERVER);
              }
  
@@ -181,7 +182,7 @@
              }
  
              mSystemServiceManager.startService(JobSchedulerService.class);
-@@ -1011,16 +1027,16 @@
+@@ -1011,16 +1028,16 @@
              mSystemServiceManager.startService(SoundTriggerService.class);
  
              if (!disableNonCoreServices) {
@@ -202,7 +203,7 @@
                      mSystemServiceManager.startService(VOICE_RECOGNITION_MANAGER_SERVICE_CLASS);
                  }
  
-@@ -1032,15 +1048,17 @@
+@@ -1032,15 +1049,17 @@
                  mSystemServiceManager.startService(ContextHubSystemService.class);
              }
  
@@ -227,7 +228,7 @@
                  traceBeginAndSlog("StartSamplingProfilerService");
                  try {
                      // need to add this service even if SamplingProfilerIntegration.isEnabled()
-@@ -1066,16 +1084,18 @@
+@@ -1066,16 +1085,19 @@
                  Trace.traceEnd(Trace.TRACE_TAG_SYSTEM_SERVER);
              }
  
@@ -250,11 +251,12 @@
 -            Trace.traceEnd(Trace.TRACE_TAG_SYSTEM_SERVER);
  
 -            if (!disableNetwork) {
-+            if (!disableNetwork && !isMini) {
++            // Keep CertBlacklister enabled even in Mini mode for TLS certificate revocation safety.
++            if (!disableNetwork) {
                  traceBeginAndSlog("CertBlacklister");
                  try {
                      CertBlacklister blacklister = new CertBlacklister(context);
-@@ -1090,7 +1110,7 @@
+@@ -1090,7 +1112,7 @@
                  mSystemServiceManager.startService(EmergencyAffordanceService.class);
              }
  
@@ -263,7 +265,7 @@
                  // Dreams (interactive idle-time views, a/k/a screen savers, and doze mode)
                  mSystemServiceManager.startService(DreamManagerService.class);
              }
-@@ -1111,11 +1131,13 @@
+@@ -1111,11 +1133,13 @@
                          new GraphicsStatsService(context));
              }
  
@@ -279,7 +281,7 @@
  
              mSystemServiceManager.startService(MediaSessionService.class);
  
-@@ -1123,7 +1145,7 @@
+@@ -1123,7 +1147,7 @@
                  mSystemServiceManager.startService(HdmiControlService.class);
              }
  
@@ -288,7 +290,7 @@
                  mSystemServiceManager.startService(TvInputManagerService.class);
              }
  
-@@ -1136,20 +1158,22 @@
+@@ -1136,20 +1160,22 @@
              }
  
              if (!disableNonCoreServices) {
@@ -319,7 +321,7 @@
                      mSystemServiceManager.startService(FingerprintService.class);
                  }
  
-@@ -1161,10 +1185,12 @@
+@@ -1161,10 +1187,12 @@
                  }
                  Trace.traceEnd(Trace.TRACE_TAG_SYSTEM_SERVER);
              }
@@ -335,7 +337,7 @@
          }
  
          if (!disableNonCoreServices && !disableMediaProjection) {
-@@ -1192,10 +1218,12 @@
+@@ -1192,10 +1220,12 @@
          }
  
          // MMS service broker

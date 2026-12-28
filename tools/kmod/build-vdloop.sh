@@ -20,24 +20,57 @@ K=$AOSP_WORK/kmod
 KMR=${KMR:-$B/kmr}            # copy of kindle-model-research: tools/modcrc.py, data/kernel-crcs, data/firmware-index.tsv
 TC=$AOSP_WORK/src/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9/bin/arm-linux-androideabi-
 SRC=$B/src; mkdir -p $SRC; cp "$HERE/vdloop/vdloop.c" "$HERE/vdloop/Makefile" $SRC/
+check_kmod_div() {
+    _ko=$1; _name=$2
+    if ${TC}nm -u "$_ko" | grep -qE '__aeabi_(ul|l)divmod'; then
+        echo "$_name: 64-bit division helper referenced" >&2
+        return 1
+    fi
+    _idiv=$(${TC}objdump -d "$_ko" | grep -cE '\b[su]div\b' || true)
+    if [ "$_idiv" -ne 0 ]; then
+        echo "$_name: IDIV_COUNT=$_idiv (must be 0)" >&2
+        return 1
+    fi
+    return 0
+}
 build() { # tree name
-    o=$B/out/$2; rm -rf $o; mkdir -p $o; cp $SRC/vdloop.c $SRC/Makefile $o/; chmod -R a+rwX $o
-    lv=; case "$1" in *imx41*|*gap41*) grep -q '^CONFIG_LOCALVERSION="-lab126"' $1/.config || lv=LOCALVERSION=-lab126 ;; esac
-    docker run --rm --cpus=2 --memory=3g -v $AOSP_WORK:$AOSP_WORK -v $WORK/aosp:$WORK/aosp \
-        -v $B:$B -w $1 vdaosp:7.1 sh -c "export ARCH=arm CROSS_COMPILE=$TC; nice -n 12 make $lv M=$o modules > $o/build.log 2>&1; r=\$?; chmod -R a+rwX $o; exit \$r" \
-        || { tail -20 $o/build.log; echo "build $2 failed" >&2; return 1; }
-    ${TC}nm -u $o/vdloop.ko | grep -q __aeabi_uldivmod && { echo "$2: 64-bit division" >&2; return 1; }
+    o=$B/out/$2; rm -rf "$o"; mkdir -p "$o"; cp "$SRC/vdloop.c" "$SRC/Makefile" "$o/"
+    lv=; case "$1" in *imx41*|*gap41*) grep -q '^CONFIG_LOCALVERSION="-lab126"' "$1/.config" || lv=LOCALVERSION=-lab126 ;; esac
+    docker run --rm --cpus=2 --memory=3g -v "$AOSP_WORK:$AOSP_WORK" -v "$WORK/aosp:$WORK/aosp" \
+        -v "$B:$B" -w "$1" vdaosp:7.1 sh -c "export ARCH=arm CROSS_COMPILE='$TC'; nice -n 12 make $lv M='$o' modules > '$o/build.log' 2>&1" \
+        || { tail -20 "$o/build.log"; echo "build $2 failed" >&2; return 1; }
+    check_kmod_div "$o/vdloop.ko" "$2"
     return 0
 }
 T41="imx41/amz/src-ko3 imx41/amz/src-ko3-5151 imx41/amz/src-kt4 imx41/amz/src-kt4-5151 imx41/amz/src-oa2 imx41/amz/src-pw4
      gap41/amz/src-kt4-5112 gap41/amz/src-oa2-51011 gap41/amz/src-oa2-5102 gap41/amz/src-oa2-5112 gap41/amz/src-oa2-595 gap41/amz/src-pw4-51012"
-pids=
-build $K/linux-3.0.35-amazon pw3-30 & pids="$pids $!"
-build $K/old30/src-kv-565 kv-565 & pids="$pids $!"
-build $K/old30/src-pw2-5451 pw2-5451 & pids="$pids $!"
-build $K/kt3/amz kt3-5162 & pids="$pids $!"
-for t in $T41; do n=t41-${t##*/src-}-${t%%/*}; build $K/$t $n & pids="$pids $!"; done
-for p in $pids; do wait $p; done
+# Throttle concurrency to 2 docker builds at a time
+run_pair() {
+    _p1=$1; _n1=$2; _p2=${3:-}; _n2=${4:-}
+    _fail=0
+    build "$_p1" "$_n1" & _pid1=$!
+    if [ -n "$_p2" ]; then
+        build "$_p2" "$_n2" & _pid2=$!
+        wait "$_pid1" || _fail=1
+        wait "$_pid2" || _fail=1
+    else
+        wait "$_pid1" || _fail=1
+    fi
+    [ "$_fail" -eq 0 ] || exit 1
+}
+run_pair "$K/linux-3.0.35-amazon" pw3-30 "$K/old30/src-kv-565" kv-565
+run_pair "$K/old30/src-pw2-5451" pw2-5451 "$K/kt3/amz" kt3-5162
+_prev_t=""; _prev_n=""
+for t in $T41; do
+    n=t41-${t##*/src-}-${t%%/*}
+    if [ -z "$_prev_t" ]; then
+        _prev_t="$K/$t"; _prev_n="$n"
+    else
+        run_pair "$_prev_t" "$_prev_n" "$K/$t" "$n"
+        _prev_t=""; _prev_n=""
+    fi
+done
+[ -n "$_prev_t" ] && run_pair "$_prev_t" "$_prev_n"
 rm -rf $OUT; mkdir -p $OUT/extra/3.0.35-lab126/kv-565 $OUT/extra/3.0.35-lab126/pw2-5451 $OUT/extra/3.10.53-lab126/kt3-5162
 put() { cp $B/out/$1/vdloop.ko $2/vdloop.ko; ${TC}strip --strip-debug $2/vdloop.ko; }
 put pw3-30 $OUT/extra/3.0.35-lab126; put kv-565 $OUT/extra/3.0.35-lab126/kv-565; put pw2-5451 $OUT/extra/3.0.35-lab126/pw2-5451

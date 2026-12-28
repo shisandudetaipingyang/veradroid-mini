@@ -202,9 +202,9 @@ mini_diag_upload() {
             "$MINI_DIAG_URL" 2>&1) || _md_rc=$?
         _md_file=$(printf '%s' "$_md_resp" | sed -n 's/.*"file" *: *"\([A-Za-z0-9._-]\{1,80\}\)".*/\1/p' | head -n 1)
         [ -n "$_md_file" ] && break
-        if { [ "$_md_rc" = 60 ] || [ "$_md_rc" = 77 ]; } && [ -z "$_md_insec" ]; then
-            _md_insec="-k"
-            continue
+        if [ "$_md_rc" = 60 ] || [ "$_md_rc" = 77 ]; then
+            type t >/dev/null 2>&1 && t "mini-diag: TLS CA verify failed (rc=$_md_rc); refusing insecure fallback"
+            break
         fi
         [ $_md_try -lt 2 ] && sleep 2
     done
@@ -212,7 +212,7 @@ mini_diag_upload() {
 
     if [ -n "$_md_file" ]; then
         mini_diag_write_res "OK:$_md_file"
-        type t >/dev/null 2>&1 && t "mini-diag: uploaded $_md_file (${_md_sz:-0}B, model=$_md_model${_md_insec:+, tls-fallback})"
+        type t >/dev/null 2>&1 && t "mini-diag: uploaded $_md_file (${_md_sz:-0}B, model=$_md_model)"
         return 0
     fi
 

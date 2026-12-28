@@ -80,11 +80,9 @@ _mu_fetch_one() { # url out max_time max_tries
             type t >/dev/null 2>&1 && t "mini-update: fetch try $_mfo_try/$_mfo_max failed (rc=$_mfo_rc) $_mfo_url"
             case "$_mfo_rc" in
                 35|51|58|60|77)
-                    if [ -z "$_mu_insec" ]; then
-                        _mu_insec="-k"
-                        _mfo_try=$((_mfo_try - 1))
-                        continue
-                    fi
+                    type t >/dev/null 2>&1 && t "mini-update: TLS CA verification failed (rc=$_mfo_rc); refusing insecure fallback"
+                    rm -f "$_mfo_part" 2>/dev/null || true
+                    return 1
                     ;;
                 33)
                     rm -f "$_mfo_part" 2>/dev/null || true
@@ -112,10 +110,6 @@ _mu_fetch_one() { # url out max_time max_tries
         return 1
     elif command -v wget >/dev/null 2>&1; then
         if wget -q -T "$_mfo_mt" -O "$_mfo_out" "$_mfo_url" >/dev/null 2>&1 && [ -s "$_mfo_out" ]; then
-            return 0
-        fi
-        rm -f "$_mfo_out" 2>/dev/null || true
-        if wget --no-check-certificate -q -T "$_mfo_mt" -O "$_mfo_out" "$_mfo_url" >/dev/null 2>&1 && [ -s "$_mfo_out" ]; then
             return 0
         fi
         rm -f "$_mfo_out" 2>/dev/null || true
@@ -616,7 +610,20 @@ mini_update_run() {
 
     _mu_stage="$_mu_tmp/stage"
     mkdir -p "$_mu_stage"
-    if ! gzip -t "$_mu_boot_tgz" >/dev/null 2>&1 || ! tar -xzf "$_mu_boot_tgz" -C "$_mu_stage" 2>/dev/null; then
+    if ! gzip -t "$_mu_boot_tgz" >/dev/null 2>&1; then
+        _mu_cleanup
+        mini_update_write_res "ERR|解压更新包失败"
+        type t >/dev/null 2>&1 && t "mini-update: gzip check failed"
+        return 1
+    fi
+    if type vd_safe_untar >/dev/null 2>&1; then
+        if ! vd_safe_untar strict "$_mu_boot_tgz" "$_mu_stage" 2>/dev/null; then
+            _mu_cleanup
+            mini_update_write_res "ERR|更新包安全校验失败"
+            type t >/dev/null 2>&1 && t "mini-update: vd_safe_untar strict rejected boot bundle"
+            return 1
+        fi
+    elif ! tar -xzf "$_mu_boot_tgz" -C "$_mu_stage" 2>/dev/null; then
         _mu_cleanup
         mini_update_write_res "ERR|解压更新包失败"
         type t >/dev/null 2>&1 && t "mini-update: extract boot bundle failed"

@@ -13,7 +13,8 @@ if [ "$(id -u 2>/dev/null)" != 0 ]; then
         for _su in /var/local/mkk/su /var/local/kmc/bin/su /var/local/kmc/kindlehf/bin/su /usr/bin/su /bin/su; do
             [ -x "$_su" ] || continue
             [ "$("$_su" -c 'id -u' </dev/null 2>/dev/null)" = 0 ] || continue
-            exec "$_su" -c "VD_MINI_SU=1 sh '$_self'" </dev/null
+            _self_esc=$(printf '%s' "$_self" | sed "s/'/'\\\\''/g")
+            exec "$_su" -c "VD_MINI_SU=1 sh '$_self_esc'" </dev/null
         done
     fi
     if command -v eips >/dev/null 2>&1; then
@@ -33,13 +34,13 @@ REPAIR_URL=${MINI_REPAIR_URL:-https://veradroid.wenjin.jp/static/VeraDroid-Mini-
 
 _tmp="/tmp/veradroid-mini-repair.sh"
 if command -v curl >/dev/null 2>&1; then
-    for _tls in "" "-k"; do
-        if curl -fsSL $_tls --speed-time 20 --speed-limit 1024 --connect-timeout 10 --max-time 60 "$REPAIR_URL" -o "$_tmp.part" && [ -s "$_tmp.part" ] && sh -n "$_tmp.part"; then
-            mv -f "$_tmp.part" "$_tmp"
-            chmod 755 "$_tmp"
-            exec sh "$_tmp"
-        fi
-    done
+    _ca=""
+    [ -s /mnt/base-us/veradroid-mini/boot/cacert.pem ] && _ca=/mnt/base-us/veradroid-mini/boot/cacert.pem
+    if curl -fsSL ${_ca:+--cacert "$_ca"} --speed-time 20 --speed-limit 1024 --connect-timeout 10 --max-time 60 "$REPAIR_URL" -o "$_tmp.part" && [ -s "$_tmp.part" ] && sh -n "$_tmp.part"; then
+        mv -f "$_tmp.part" "$_tmp"
+        chmod 755 "$_tmp"
+        exec sh "$_tmp"
+    fi
     rm -f "$_tmp.part"
 fi
 

@@ -2,7 +2,7 @@
 # Name: VeraDroid Mini 排障自检
 # Author: ajie / wenjin.jp
 # DontUseFBInk
-# VD_REPAIR_REV=2026120901
+# VD_REPAIR_REV=2026122801
 #
 # Safe, non-destructive diagnostic & repair scriptlet for VeraDroid Mini.
 # 100% isolated: NEVER deletes user books, Android data, or full VeraDroid.
@@ -344,10 +344,11 @@ if [ -n "$DIAG_STAGE" ] && [ -d "$DIAG_STAGE" ] && command -v curl >/dev/null 2>
             done < "$_up_nc"
         fi
         _up_file=""
-        _up_insec=""
+        _up_ca=""
+        [ -s "$VD/boot/cacert.pem" ] && _up_ca="$VD/boot/cacert.pem"
         for _up_try in 1 2; do
             _up_rc=0
-            _up_resp=$(curl $_up_co $_up_insec -sS --connect-timeout 8 --max-time 25 -H "Expect:" \
+            _up_resp=$(curl $_up_co ${_up_ca:+--cacert "$_up_ca"} -sS --connect-timeout 8 --max-time 25 -H "Expect:" \
                 -F "file=@$_up_tgz" \
                 -F "model=$_up_model" \
                 -F "version=$_up_ver" \
@@ -355,9 +356,9 @@ if [ -n "$DIAG_STAGE" ] && [ -d "$DIAG_STAGE" ] && command -v curl >/dev/null 2>
                 "https://veradroid.wenjin.jp/api/diag/upload" 2>&1) || _up_rc=$?
             _up_file=$(printf '%s' "$_up_resp" | sed -n 's/.*"file" *: *"\([A-Za-z0-9._-]\{1,80\}\)".*/\1/p' | head -n 1)
             [ -n "$_up_file" ] && break
-            if { [ "$_up_rc" = 60 ] || [ "$_up_rc" = 77 ]; } && [ -z "$_up_insec" ]; then
-                _up_insec="-k"
-                continue
+            if [ "$_up_rc" = 60 ] || [ "$_up_rc" = 77 ]; then
+                echo "[repair] TLS CA verification failed (rc=$_up_rc); refusing insecure upload"
+                break
             fi
             break
         done

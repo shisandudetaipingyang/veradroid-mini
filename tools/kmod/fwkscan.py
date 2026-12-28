@@ -4,13 +4,17 @@
 (uImage for 3.x, boot.img for 4.1) and record banner + IKCONFIG (+ every exported CRC for MODVERSIONS kernels).
 Results: <out>/<model>/<version>/{banner,config,crcs,kallsyms.gz}, one line per release in <out>/kernels.tsv."""
 import os, sys, json, subprocess, shutil, tempfile, hashlib, glob, pathlib
-EMU = "$WORK/emulators/eink-emulator"
-TOOLS = "$AOSP_WORK/kmod/imx41/tools"
+WORK = os.environ.get("WORK")
+AOSP_WORK = os.environ.get("AOSP_WORK")
+if not WORK or not AOSP_WORK:
+    sys.exit("WORK and AOSP_WORK environment variables are required")
+EMU = os.path.join(WORK, "emulators", "eink-emulator")
+TOOLS = os.path.join(AOSP_WORK, "kmod", "imx41", "tools")
 sys.path.insert(0, EMU)
 from eink_emulator import ftvdb
 models = json.load(open(EMU + "/models.json"))
 out = os.path.abspath(sys.argv[1]); os.makedirs(out, exist_ok=True)
-env = dict(os.environ, LD_LIBRARY_PATH="$WORK/binder-all/libarchive/x/usr/lib/x86_64-linux-gnu")
+env = dict(os.environ, LD_LIBRARY_PATH=os.path.join(WORK, "binder-all", "libarchive", "x", "usr", "lib", "x86_64-linux-gnu"))
 cache = {}
 for line in open(sys.argv[2]):
     p = line.split()
@@ -38,7 +42,7 @@ for line in open(sys.argv[2]):
             k = ks2[0] if len(ks2) == 1 else None
         if not k: open(d + "/error", "w").write("kernel not found / ambiguous\n"); print(m, v, "NOKERNEL", flush=True); continue
         shutil.copy(k, d + "/kernel")
-        r = subprocess.run(["python3", "$WORK/binder-all/kimg2.py", d + "/kernel", d + "/k"], capture_output=True, text=True)
+        r = subprocess.run(["python3", os.path.join(os.path.dirname(os.path.abspath(__file__)), "kimg2.py"), d + "/kernel", d + "/k"], capture_output=True, text=True)
         open(d + "/banner", "w").write(r.stdout + r.stderr)
         if os.path.exists(d + "/k.config"): os.rename(d + "/k.config", d + "/config")
         cfg = open(d + "/config").read() if os.path.exists(d + "/config") else ""

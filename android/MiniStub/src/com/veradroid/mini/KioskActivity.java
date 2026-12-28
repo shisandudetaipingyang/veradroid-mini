@@ -48,6 +48,14 @@ public class KioskActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (!mLaunched) {
+            tryLaunchNow(true);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         mHandler.removeCallbacks(mRetryLaunch);
         unregisterUnlockReceiver();

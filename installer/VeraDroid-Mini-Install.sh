@@ -37,8 +37,9 @@ if command -v eips >/dev/null 2>&1; then
     eips 1 4 "Downloading VeraDroid Mini installer..." >/dev/null 2>&1 || true
 fi
 
-if { curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 "$BS_URL" -o "$B.part" \
-     || curl -fsSL -k --retry 2 --connect-timeout 20 --max-time 120 "$BS_URL" -o "$B.part"; } \
+_ca=""
+[ -s "$VD/boot/cacert.pem" ] && _ca="$VD/boot/cacert.pem"
+if curl -fsSL ${_ca:+--cacert "$_ca"} --retry 3 --connect-timeout 20 --max-time 120 "$BS_URL" -o "$B.part" \
    && [ -s "$B.part" ] && sh -n "$B.part"; then
     mv -f "$B.part" "$B"
     chmod 755 "$B"

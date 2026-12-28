@@ -423,7 +423,17 @@ vp_netcheck() {
 vp_netdiag() { # 输出文件 [服务器根地址]
     nf=$1; nb=${2:-https://veradroid.wenjin.jp}
     VD=${VD:-/mnt/base-us/veradroid-mini}
-    [ -f "$VD/network.conf" ] && . "$VD/network.conf"
+    VD_PROXY=; VD_IP=; VD_DNS=
+    if [ -f "$VD/network.conf" ] && [ ! -L "$VD/network.conf" ]; then
+        while IFS= read -r _ncl || [ -n "$_ncl" ]; do
+            _ncl=$(printf '%s' "$_ncl" | tr -d '\r')
+            case "$_ncl" in
+                VD_PROXY=*) _ncv=$(printf '%s' "${_ncl#VD_PROXY=}" | sed 's/^[" ]*//; s/[" ]*$//'); case "$_ncv" in ''|*[!A-Za-z0-9._:/@-]*) ;; *) VD_PROXY=$_ncv ;; esac ;;
+                VD_IP=*)    _ncv=$(printf '%s' "${_ncl#VD_IP=}"    | sed 's/^[" ]*//; s/[" ]*$//'); case "$_ncv" in ''|*[!0-9.]*) ;; *) VD_IP=$_ncv ;; esac ;;
+                VD_DNS=*)   _ncv=$(printf '%s' "${_ncl#VD_DNS=}"   | sed 's/^[" ]*//; s/[" ]*$//'); case "$_ncv" in ''|*[!0-9.,]*) ;; *) VD_DNS=$_ncv ;; esac ;;
+            esac
+        done < "$VD/network.conf"
+    fi
     CURL_OPTS=
     [ -n "${VD_PROXY:-}" ] && CURL_OPTS="$CURL_OPTS -x $VD_PROXY"
     [ -n "${VD_IP:-}" ] && CURL_OPTS="$CURL_OPTS --resolve veradroid.wenjin.jp:443:$VD_IP --resolve veradroid.wenjin.jp:80:$VD_IP"
@@ -437,9 +447,8 @@ vp_netdiag() { # 输出文件 [服务器根地址]
         return 0
     fi
     vp_kvw "$nf" state=running step=speed "line1=正在测下载速度（用真实的安装包下 6 秒）…" "lines=$NC_LINES" "start=$t0"
-    case "$(uname -r)" in 3.*|4.1.*) m="$nb/static/bootstrap-legacy.json?t=$t0" ;; 4.*) m="$nb/static/bootstrap-k49.json?t=$t0" ;; *) m="$nb/static/bootstrap-pw6.json?t=$t0" ;; esac
-    u=$(curl_do -fsSL --max-time 15 "$m" 2>/dev/null | sed -n 's/.*"url": *"\([^"]*\)".*/\1/p')
-    [ -z "$u" ] && case "$m" in */bootstrap-pw6.json*) u=$(curl_do -fsSL --max-time 15 "$nb/api/bootstrap" 2>/dev/null | sed -n 's/.*"url": *"\([^"]*\)".*/\1/p') ;; esac
+    m="$nb/static/bootstrap-mini.json?t=$t0"
+    u=$(curl_do -fsSL --max-time 15 "$m" 2>/dev/null | sed -n 's/.*"url": *"\([^"]*\)".*/\1/p' | head -n 1)
     sp=0
     [ -n "$u" ] && sp=$(curl_do -s -o /dev/null --connect-timeout 10 --max-time 6 -w '%{speed_download}' "$u" 2>/dev/null | cut -d. -f1)
     case "$sp" in ''|*[!0-9]*) sp=0 ;; esac

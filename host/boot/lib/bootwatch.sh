@@ -163,13 +163,13 @@ bw_notice() { # 最后进度% 原因（Kindle 界面刚恢复，可能重画一�
 Android 开机两次都卡在 $1% 左右（$2），已回到 Kindle。$bn_zh
 
 再点一次“VeraDroid 启动”可以重试；
-一直这样的话，请把 veradroid/state 里的 boot-stall-*.txt
-发给我们，或在 KUAL 里选“卸载 VeraDroid”。
+一直这样的话，请把 veradroid-mini/state 里的 boot-stall-*.txt
+发给我们，或在 KUAL 里选“卸载 VeraDroid Mini”。
 
-VeraDroid did not start (boot stalled at $1% twice).$bn_en
-Details: veradroid/state/boot-stall-*.txt" 2>/dev/null; }; then
-              eips 1 3 "VeraDroid did not start: boot stalled at $1% twice" >/dev/null 2>&1
-              eips 1 5 "details: veradroid/state/boot-stall-*.txt" >/dev/null 2>&1
+VeraDroid Mini did not start (boot stalled at $1% twice).$bn_en
+Details: veradroid-mini/state/boot-stall-*.txt" 2>/dev/null; }; then
+              eips 1 3 "VeraDroid Mini did not start: boot stalled at $1% twice" >/dev/null 2>&1
+              eips 1 5 "details: veradroid-mini/state/boot-stall-*.txt" >/dev/null 2>&1
           fi
           i=$((i + 1))
       done ) </dev/null >/dev/null 2>&1 &

@@ -18,7 +18,7 @@ diag_save() {
         echo "soc=$(cat /proc/device-tree/compatible 2>/dev/null | tr '\0' ' ')"
         echo "fb=$(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null)"
         _dbat=; for _bp in /sys/class/power_supply/*; do [ "$(cat "$_bp/type" 2>/dev/null)" = Battery ] && _dbat=$(cat "$_bp/capacity" 2>/dev/null) && [ -n "$_dbat" ] && break; done
-        [ -n "$_dbat" ] || _dbat=$(lipc-get-prop com.lab126.powerd battLevel 2>/dev/null)
+        [ -n "$_dbat" ] || _dbat=$(vd_timeout 5 lipc-get-prop com.lab126.powerd battLevel 2>/dev/null)
         echo "battery=$_dbat"
     } > $d/README.txt 2>/dev/null
     cp $LOG $d/veradroid.log 2>/dev/null
@@ -50,7 +50,7 @@ diag_save() {
     df -h > $d/kindle-df.txt 2>/dev/null
     free > $d/kindle-free.txt 2>/dev/null
     # 前光：powerd 的亮度 / 自动亮度 / 传感器读数、sysfs 实际值、桌面看到的状态（“调亮度没反应”时要看）
-    { for fl_k in flIntensity flMaxIntensity flRawIntensity flAuto alsLux currentAmberLevel; do echo "$fl_k=$(lipc-get-prop com.lab126.powerd $fl_k 2>&1)"; done
+    { for fl_k in flIntensity flMaxIntensity flRawIntensity flAuto alsLux currentAmberLevel; do echo "$fl_k=$(vd_timeout 5 lipc-get-prop com.lab126.powerd $fl_k 2>&1)"; done
       for fl_d in /sys/class/backlight/*; do [ -d "$fl_d" ] && echo "${fl_d##*/}: brightness=$(cat $fl_d/brightness 2>/dev/null) actual=$(cat $fl_d/actual_brightness 2>/dev/null) max=$(cat $fl_d/max_brightness 2>/dev/null)"; done
       echo "-- ctl/status"; cat $X/ctl/status 2>/dev/null; } > $d/kindle-frontlight.txt 2>&1
     { command -v powerd_test >/dev/null 2>&1 && vd_timeout 5 powerd_test -s 2>&1
@@ -171,11 +171,18 @@ do_exit() {
         type appprof_density_reset >/dev/null 2>&1 && appprof_density_reset
         if android_freeze; then
             touch $W/frozen
+            type rd_flush >/dev/null 2>&1 && rd_flush 2>/dev/null || true
+            type bgnice_restore >/dev/null 2>&1 && bgnice_restore 2>/dev/null || true
+            if [ -f $W/compile.pss ]; then
+                vd_timeout 5 lipc-set-prop -i com.lab126.powerd preventScreenSaver "$(cat $W/compile.pss)" >/dev/null 2>&1 || true
+                rm -f $W/compile.pss
+            fi
             cpu_gov_tune_restore 2>/dev/null || true
             cpu_gov_restore 2>/dev/null || true   # android_freeze 切到 powersave 是给屏保用的；回到 Kindle 界面要恢复原来的调速器
             input_release
             wifi_ps_restore 2>/dev/null || true   # 回到 Kindle：Wi-Fi 省电交还 Kindle（WIFI_PS=off / auto 临时关掉的）
             wifi_restore_iface 2>/dev/null || true   # 回到 Kindle：清除 disableInterfaces.wifi=(1)，避免原生 Kindle Wi-Fi 失效
+            type host_amazon_resume >/dev/null 2>&1 && host_amazon_resume 2>/dev/null || true
             # 收集自身及祖先 PID：通过备用通道由 watchdog 自身调 do_exit() 时不能误杀自己（否则跳过 framework_start 导致 Kindle UI 卡死）
             de_anc=" $de_me "
             _ap=$de_me; _ai=0
@@ -230,10 +237,10 @@ log_cap() {   # log_cap <文件> <字节>
 # Kindle 上 tmd 在也发不出去。PW6（测试机，5.20.2）用了 5 天堆了 336 个、52 MB，/var 到了 87-93%。满了以后 Kindle 和我们往
 # /tmp、/var/run、/var/log 写的东西全失败（停止日志、整包更新的下载、ssh、upstart 的状态文件），界面和返回都可能卡住。
 # /var 用到 70% 以上时从最旧的批次删起，降到 60% 以下为止，最新的 20 个不动。只删这一种文件（Kindle 自己的遥测缓存，不是用户数据）。
-var_used() { df -k /var 2>/dev/null | awk 'NR == 2 { sub("%", "", $5); print $5 + 0 }'; }
+var_used() { df -Pk /var 2>/dev/null | awk 'NR == 2 { sub("%", "", $5); print $5 + 0 }'; }
 var_guard() {
     vu0=$(var_used); [ "${vu0:-0}" -ge 70 ] 2>/dev/null || return 0
-    vl=$(ls /var/tmp 2>/dev/null | grep '^fm-out-[0-9]*$' | sort)
+    vl=$(ls /var/tmp 2>/dev/null | grep '^fm-out-[0-9]*$' | sort -t- -k3 -n)
     vc=$(printf '%s\n' "$vl" | grep -c .); [ "$vc" -gt 20 ] || return 0
     vn=0
     for f in $(printf '%s\n' "$vl" | head -n $((vc - 20))); do
@@ -357,7 +364,7 @@ bat_poke_tick() {
 # 都很小（合计几 MB），给 -800。启动 / 解冻时（start_helpers）和看门狗每一轮各做一次。HOST_OOM_ADJ= 空 关掉。
 host_oom_protect() {
     [ -n "${HOST_OOM_ADJ--800}" ] || return 0
-    for ho_n in cmd watchdog guard sleep input epd slirp vdkaf shutw bt usb vdmemd; do
+    for ho_n in cmd watchdog guard sleep input epd slirp vdkaf shutw bt usb vdmemd vdd; do
         ho_p=$(cat $W/$ho_n.pid 2>/dev/null)
         case "$ho_p" in ''|*[!0-9]*) continue ;; esac
         [ "$(cat /proc/$ho_p/oom_score_adj 2>/dev/null)" = "${HOST_OOM_ADJ--800}" ] || echo "${HOST_OOM_ADJ--800}" > /proc/$ho_p/oom_score_adj 2>/dev/null
@@ -635,11 +642,7 @@ watchdog() {
             [ -f $X/home/$hr_f ] && [ ! -L $X/home/$hr_f ] || continue
             rm -f $X/home/$hr_f; : > $X/ctl/$hr_f; t "desktop request '$hr_f' via the fallback file (command listener did not take it)"
         done
-        if [ -f $X/home/fullupdate ] && [ ! -L $X/home/fullupdate ]; then
-            rm -f $X/home/fullupdate; : > $X/ctl/fullupdate; t "desktop request 'fullupdate' via the fallback file (command listener did not take it)"
-        fi
-        if [ -f $X/ctl/diag ]; then rm -f $X/ctl/diag; ( diag_save; touch $X/ctl/diag.done && chmod 644 $X/ctl/diag.done 2>/dev/null ) </dev/null >>$LOG 2>&1 & fi
-        [ -f $X/ctl/fullupdate ] && { rm -f $X/ctl/fullupdate; type do_fullupdate >/dev/null 2>&1 && do_fullupdate; }
+        [ -f $X/ctl/diag ] && { rm -f $X/ctl/diag; ( diag_save; touch $X/ctl/diag.done && chmod 644 $X/ctl/diag.done 2>/dev/null ) </dev/null >>$LOG 2>&1 & }
         [ -f $X/ctl/stop ] && { rm -f $X/ctl/stop; do_stop; }
         [ -f $X/ctl/restart ] && { rm -f $X/ctl/restart; do_restart; }
         [ -f $X/ctl/exit ] && { rm -f $X/ctl/exit; do_exit; }

@@ -208,7 +208,7 @@ if [ "$PURGE" != 1 ] && [ -d "$SYS/data/media" ]; then
         n1=$(find "$SYS/data/media" -type f 2>/dev/null | wc -l | tr -d ' ')
         if [ "${n1:-0}" -gt 0 ]; then
             need=$(du -sk "$SYS/data/media" 2>/dev/null | awk '{print $1}')
-            free=$(df -k /mnt/base-us | awk 'NR==2{print $4}')
+            free=$(df -kP /mnt/base-us | awk 'NR==2{print $4}')
             if [ $(( ${need:-0} + 16384 )) -gt "${free:-0}" ] && ! mounts_under "$VD" 1; then
                 # 先把 e2fsck / resize2fs 拷到 /tmp，避免删掉 $VD/bin 后低空间保镜像时 vdr_shrink_img 找不到工具
                 if mkdir -p /tmp/vd-uninstall-tools 2>/dev/null; then
@@ -223,7 +223,7 @@ if [ "$PURGE" != 1 ] && [ -d "$SYS/data/media" ]; then
                 # 先清掉 $VD 里的程序/缓存文件腾出 /mnt/base-us 空间，避免 4G 老机型误触发保留 1.7G 镜像
                 rm -rf "$VD/bin" "$VD/apps" "$VD/webview-alt" "$VD/update" 2>/dev/null
                 sync 2>/dev/null || true
-                free=$(df -k /mnt/base-us | awk 'NR==2{print $4}')
+                free=$(df -kP /mnt/base-us | awk 'NR==2{print $4}')
             fi
             if [ $(( ${need:-0} + 16384 )) -gt "${free:-0}" ]; then
                 # 空间不够拷：只删系统部分，镜像（里面有书）留下；继续走完后续清理（恢复 KEEPPREV、删书库入口与 KUAL 菜单）
