@@ -1,8 +1,15 @@
-# VeraDroid Mini 联合终审重构与开源替换报告 (v2.2)
+# VeraDroid Mini优化报告
 
 - **基线提交**：`ac3188a`（未执行 `git push`）
 - **规划来源**：VeraDroid-Mini 安全审计、Bug 修复与开源替换计划（v2.2 定稿）
 - **变更规模**：修改 99 个 tracked 文件（`+2292 / -2453` 行，净精简 161 行代码），删除 2 个废弃文件（`localupdate.sh`、`lock.sh`），新增 `host/boot/cacert.pem`、`host/boot/lib/netsec.sh`、`tests/security_and_algo_test.sh`、`tools/Makefile.vdprefetch` 及 Milestone B 全部 vendored 开源源码与胶水模块。
+
+## 优化成效总览（改前 vs 改后）
+
+- **安全加固**：全局不安全 TLS（`-k`/`--insecure`/`_insec=-k` 等）清零至 **0 处**，内置 Mozilla CA（113 根证书）；消除 `chmod o+rwx /mnt/base-us/documents`、`. settings.test` 任意代码执行、5 处 KUAL `su -c` 注入面与 `MiniStub` 越权调用面；新增两级防穿越 `vd_safe_untar` 与离线 `minisign` 验签。
+- **核心代码瘦身与开源替换**：`webadmin.sh` 精简 **46%**（606→326 行），删除 2 个死文件（`localupdate.sh`/`lock.sh`），原仓库 99 个文件净精简 161 行；`vdminipanel.c` 删除 ~700 行手写 B-tree/WAL/SHA-256/头解析代码，换用 **SQLite 3.55.0**（未提交 WAL 帧实测 **1 ms / 0 ms**，strip 后 422 KB）、**B-Con SHA-256** 与隔离版 **stb**；`zram-lz4` 升级至 freestanding **lz4 v1.12.0**；`vdprefetch` 移除常驻 `mlock` 后台进程，改为 `vmtouch` 式一次性 `mincore()+pread()`。
+- **稳定性与内核缺陷修复**：修复 `vdloop.c` 全部 4 个 P0（`vd_merge_bvec` UAF、Mode 2 `fsbdev` 刷盘遗漏、`sector_t` 溢出、`bio_alloc_bioset` NULL/越界）及全部 P1；修复跨版本 `veradroid/` 误清理、`framework.sh` 无超时挂死、32 位溢出与 6 个 `tools/kmod/*.py` 字面量 `"$WORK"` 失效问题。
+- **验证与兼容性门禁**：新增 **20 项**行为测试（`tests/security_and_algo_test.sh` 20/20 PASS），全套脚本/单测通过；所有 ARMv7 Cortex-A9 产物 **`IDIV_COUNT=0`**，内核模块 **`__aeabi_[u]ldivmod=0`**。
 
 ## 一、分波次完成总览
 
